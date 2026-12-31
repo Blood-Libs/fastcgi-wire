@@ -1,0 +1,626 @@
+/// Canonical FastCGI 1.0 binary wire encoders:
+/// - Zero-allocation `SliceFastCgiWriter` operating directly on caller-provided `mut [u8]`
+///   (proven under `@budget(max_heap_allocs: 0)`).
+/// - Growable `FastCgiWriter` backed by `std.bytes.Bytes`.
+/// Both support optional 8-byte alignment padding (`paddingLength`), canonical 1B/4B Name-Value
+/// pair encoding, and automatic fragmentation of stream payloads `> 65,535` bytes.
+namespace fastcgi_wire
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation `SliceFastCgiWriter`
+// ---------------------------------------------------------------------------
+
+/// Pure-cursor zero-allocation FastCGI 1.0 wire writer operating directly over `mut [u8]`.
+@derive(Copy, Eq, Show)
+pub struct SliceFastCgiWriter {
+    pub pos: u64
+    /// When `true`, records are zero-padded to 8-byte boundaries (`paddingLength = (8 - len%8) % 8`).
+    pub align8: bool
+}
+
+/// Create a `SliceFastCgiWriter` at offset `0` with 8-byte alignment padding enabled (FastCGI §3.3).
+@inline(always)
+pub fn SliceFastCgiWriter.new() -> SliceFastCgiWriter {
+    SliceFastCgiWriter { pos: 0u64, align8: true }
+}
+
+/// Create a `SliceFastCgiWriter` at offset `0` with 8-byte padding disabled (`paddingLength = 0`).
+@inline(always)
+pub fn SliceFastCgiWriter.unaligned() -> SliceFastCgiWriter {
+    SliceFastCgiWriter { pos: 0u64, align8: false }
+}
+
+/// Create a `SliceFastCgiWriter` at offset `0` with explicit `align8` policy.
+@inline(always)
+pub fn SliceFastCgiWriter.with_align8(align8: bool) -> SliceFastCgiWriter {
+    SliceFastCgiWriter { pos: 0u64, align8 }
+}
+
+/// Total number of bytes written so far.
+@inline(always)
+pub fn SliceFastCgiWriter.written_len(w: SliceFastCgiWriter) -> u64 {
+    w.pos
+}
+
+/// Ensure at least `need` writable bytes remain in `out` at `w.pos`.
+@inline(always)
+priv fn SliceFastCgiWriter.ensure(w: SliceFastCgiWriter, out: [u8], need: u64) fails { FastCgiError } {
+    if w.pos > out.len() || out.len() - w.pos < need {
+        let avail: u64 = if w.pos <= out.len() { out.len() - w.pos } else { 0u64 }
+        fail .BufferTooSmall { needed: need, available: avail }
+    }
+}
+
+/// Copy `src` bytes into `out` at `w.pos` and advance `w.pos` (`0` alloc).
+priv fn SliceFastCgiWriter.write_bytes(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    src: [u8],
+) fails { FastCgiError } {
+    let n: u64 = src.len()
+    w.ensure(out, n)?
+    let p: u64 = w.pos
+    let i: u64 = 0u64
+    while i < n {
+        out[p + i] = src[i]
+        i += 1u64
+    }
+    w.pos = p + n
+}
+
+/// Copy UTF-8 bytes of `s` directly into `out` at `w.pos` without allocating (`0` alloc).
+priv fn SliceFastCgiWriter.write_str_bytes(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    s: str,
+) fails { FastCgiError } {
+    let n: u64 = s.len()
+    w.ensure(out, n)?
+    let p: u64 = w.pos
+    let i: u64 = 0u64
+    while i < n {
+        out[p + i] = s.byte(i)
+        i += 1u64
+    }
+    w.pos = p + n
+}
+
+/// Write `count` zero bytes into `out` and advance `w.pos` (`0` alloc).
+priv fn SliceFastCgiWriter.write_zeros(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    count: u64,
+) fails { FastCgiError } {
+    if count == 0u64 {
+        return
+    }
+    w.ensure(out, count)?
+    let p: u64 = w.pos
+    let i: u64 = 0u64
+    while i < count {
+        out[p + i] = 0u8
+        i += 1u64
+    }
+    w.pos = p + count
+}
+
+/// Write a single FastCGI record with explicit `padding_len` (`0..=255`) (`0` alloc).
+pub fn SliceFastCgiWriter.write_record_with_padding(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    record_type: RecordType,
+    request_id: u16,
+    content: [u8],
+    padding_len: u8,
+) fails { FastCgiError } {
+    let clen: u64 = content.len()
+    if clen > FCGI_MAX_CONTENT_LEN {
+        fail .ContentTooLarge { length: clen }
+    }
+    let plen: u64 = padding_len.to_u64()
+    let total: u64 = FCGI_HEADER_LEN + clen + plen
+    w.ensure(out, total)?
+    let p: u64 = w.pos
+    let hdr: RecordHeader = RecordHeader.new(record_type, request_id, clen.to_u16(), padding_len)
+    hdr.encode_into(mut out[p..p + FCGI_HEADER_LEN])?
+    w.pos = p + FCGI_HEADER_LEN
+    w.write_bytes(mut out, content)?
+    w.write_zeros(mut out, plen)?
+}
+
+/// Write a single FastCGI record (`content.len() <= 65535`), applying `w.align8` padding (`0` alloc).
+pub fn SliceFastCgiWriter.write_record(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    record_type: RecordType,
+    request_id: u16,
+    content: [u8],
+) fails { FastCgiError } {
+    let pad: u8 = if w.align8 { padding_for_align8(content.len()) } else { 0u8 }
+    w.write_record_with_padding(mut out, record_type, request_id, content, pad)?
+}
+
+/// Write an `FCGI_BEGIN_REQUEST` record (`0` alloc).
+pub fn SliceFastCgiWriter.write_begin_request(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    request_id: u16,
+    body: BeginRequestBody,
+) fails { FastCgiError } {
+    let raw: [u8; 8] = body.to_array()
+    w.write_record(mut out, .BeginRequest, request_id, raw)?
+}
+
+/// Write an `FCGI_ABORT_REQUEST` record (`0` alloc).
+pub fn SliceFastCgiWriter.write_abort_request(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    request_id: u16,
+) fails { FastCgiError } {
+    let empty: [u8; 0] = []
+    w.write_record(mut out, .AbortRequest, request_id, empty)?
+}
+
+/// Write an `FCGI_END_REQUEST` record (`0` alloc).
+pub fn SliceFastCgiWriter.write_end_request(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    request_id: u16,
+    body: EndRequestBody,
+) fails { FastCgiError } {
+    let raw: [u8; 8] = body.to_array()
+    w.write_record(mut out, .EndRequest, request_id, raw)?
+}
+
+/// Write an `FCGI_UNKNOWN_TYPE` management record (`request_id = 0`, `0` alloc).
+pub fn SliceFastCgiWriter.write_unknown_type(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    unknown_type: u8,
+) fails { FastCgiError } {
+    let raw: [u8; 8] = UnknownTypeBody.new(unknown_type).to_array()
+    w.write_record(mut out, .UnknownType, FCGI_NULL_REQUEST_ID, raw)?
+}
+
+/// Write an empty stream terminator record (`contentLength = 0`, `0` alloc).
+pub fn SliceFastCgiWriter.write_empty_stream(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    record_type: RecordType,
+    request_id: u16,
+) fails { FastCgiError } {
+    let empty: [u8; 0] = []
+    w.write_record_with_padding(mut out, record_type, request_id, empty, 0u8)?
+}
+
+/// Write a byte stream (`Params`, `Stdin`, `Stdout`, `Stderr`, `Data`), automatically splitting
+/// payloads larger than `65,535` bytes into consecutive records and optionally emitting the empty
+/// stream terminator record (`0` alloc).
+pub fn SliceFastCgiWriter.write_stream(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    record_type: RecordType,
+    request_id: u16,
+    payload: [u8],
+    emit_eof: bool,
+) fails { FastCgiError } {
+    let total: u64 = payload.len()
+    let off: u64 = 0u64
+    while off < total {
+        let rem: u64 = total - off
+        let chunk_len: u64 = if rem > FCGI_MAX_CONTENT_LEN { FCGI_MAX_CONTENT_LEN } else { rem }
+        w.write_record(mut out, record_type, request_id, payload[off..off + chunk_len])?
+        off += chunk_len
+    }
+    if emit_eof {
+        w.write_empty_stream(mut out, record_type, request_id)?
+    }
+}
+
+/// Begin an open record at `w.pos` (writing an 8-byte placeholder header) and return its start mark.
+/// Append payload bytes (e.g., via `write_param` / `write_param_str`) and call `end_record` to
+/// backpatch `content_length`, `padding_length`, and append zero padding (`0` alloc).
+pub fn SliceFastCgiWriter.begin_record(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    record_type: RecordType,
+    request_id: u16,
+) -> u64 fails { FastCgiError } {
+    w.ensure(out, FCGI_HEADER_LEN)?
+    let start: u64 = w.pos
+    let hdr: RecordHeader = RecordHeader.new(record_type, request_id, 0u16, 0u8)
+    hdr.encode_into(mut out[start..start + FCGI_HEADER_LEN])?
+    w.pos = start + FCGI_HEADER_LEN
+    start
+}
+
+/// Finalize a record started with `begin_record`, backpatching `content_length` and optional 8-byte
+/// zero padding (`0` alloc). Fails with `ContentTooLarge` if payload exceeded `65,535` bytes.
+pub fn SliceFastCgiWriter.end_record(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    start_mark: u64,
+) fails { FastCgiError } {
+    if w.pos < start_mark + FCGI_HEADER_LEN {
+        fail .BufferTooSmall { needed: FCGI_HEADER_LEN, available: 0u64 }
+    }
+    let clen: u64 = w.pos - (start_mark + FCGI_HEADER_LEN)
+    if clen > FCGI_MAX_CONTENT_LEN {
+        fail .ContentTooLarge { length: clen }
+    }
+    let pad: u8 = if w.align8 { padding_for_align8(clen) } else { 0u8 }
+    w.write_zeros(mut out, pad.to_u64())?
+    let clen16: u16 = clen.to_u16()
+    out[start_mark + 4u64] = ((clen16 >> 8u16) & 0xFFu16).to_u8()
+    out[start_mark + 5u64] = (clen16 & 0xFFu16).to_u8()
+    out[start_mark + 6u64] = pad
+}
+
+/// Write a canonical Name-Value pair (1B `< 128` / 4B `>= 128` MSB-set) into `out` at `w.pos` (`0` alloc).
+pub fn SliceFastCgiWriter.write_param(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    name: [u8],
+    value: [u8],
+) fails { FastCgiError } {
+    let need: u64 = encoded_param_len(name.len(), value.len())?
+    w.ensure(out, need)?
+    let n_used: u64 = encode_nv_length_into(name.len(), mut out, w.pos)?
+    w.pos += n_used
+    let v_used: u64 = encode_nv_length_into(value.len(), mut out, w.pos)?
+    w.pos += v_used
+    w.write_bytes(mut out, name)?
+    w.write_bytes(mut out, value)?
+}
+
+/// Write a canonical Name-Value pair directly from UTF-8 `str`s into `out` at `w.pos` (`0` alloc).
+pub fn SliceFastCgiWriter.write_param_str(
+    mut w: SliceFastCgiWriter,
+    mut out: [u8],
+    name: str,
+    value: str,
+) fails { FastCgiError } {
+    let need: u64 = encoded_param_len(name.len(), value.len())?
+    w.ensure(out, need)?
+    let n_used: u64 = encode_nv_length_into(name.len(), mut out, w.pos)?
+    w.pos += n_used
+    let v_used: u64 = encode_nv_length_into(value.len(), mut out, w.pos)?
+    w.pos += v_used
+    w.write_str_bytes(mut out, name)?
+    w.write_str_bytes(mut out, value)?
+}
+
+// ---------------------------------------------------------------------------
+// Standalone Growable Name-Value Helpers
+// ---------------------------------------------------------------------------
+
+/// Push a canonical FastCGI Name-Value length (`1B` `< 128` / `4B` `>= 128`) onto `out`.
+pub fn push_nv_length(mut out: std.bytes.Bytes, len: u64) fails { FastCgiError } {
+    let sz: u64 = encoded_nv_length_size(len)?
+    if sz == 1u64 {
+        out.push_byte(len.to_u8())
+    } else {
+        out.push_u32_be(len.to_u32() | 0x8000_0000u32)
+    }
+}
+
+/// Encode a canonical FastCGI Name-Value pair from byte slices onto `out`.
+pub fn encode_param_into(mut out: std.bytes.Bytes, name: [u8], value: [u8]) fails { FastCgiError } {
+    push_nv_length(mut out, name.len())?
+    push_nv_length(mut out, value.len())?
+    out.push_bytes(name)
+    out.push_bytes(value)
+}
+
+/// Encode a canonical FastCGI Name-Value pair from UTF-8 strings onto `out`.
+pub fn encode_param_str_into(mut out: std.bytes.Bytes, name: str, value: str) fails { FastCgiError } {
+    push_nv_length(mut out, name.len())?
+    push_nv_length(mut out, value.len())?
+    out.push_str(name)
+    out.push_str(value)
+}
+
+// ---------------------------------------------------------------------------
+// Growable `FastCgiWriter` (backed by `std.bytes.Bytes`)
+// ---------------------------------------------------------------------------
+
+/// Growable canonical FastCGI 1.0 wire encoder backed by `std.bytes.Bytes`.
+pub struct FastCgiWriter {
+    pub buf: std.bytes.Bytes
+    /// When `true`, records are zero-padded to 8-byte boundaries (`paddingLength = (8 - len%8) % 8`).
+    pub align8: bool
+}
+
+/// Create an empty `FastCgiWriter` with 8-byte alignment padding enabled.
+pub fn FastCgiWriter.new() -> FastCgiWriter {
+    FastCgiWriter { buf: std.bytes.Bytes.new(), align8: true }
+}
+
+/// Create a pre-sized `FastCgiWriter` with explicit `align8` setting.
+pub fn FastCgiWriter.with_capacity(cap: u64, align8: bool) -> FastCgiWriter {
+    FastCgiWriter { buf: std.bytes.Bytes.with_capacity(cap), align8 }
+}
+
+/// Create an empty `FastCgiWriter` with 8-byte alignment padding disabled (`paddingLength = 0`).
+pub fn FastCgiWriter.unaligned() -> FastCgiWriter {
+    FastCgiWriter { buf: std.bytes.Bytes.new(), align8: false }
+}
+
+/// Current encoded byte length.
+@inline(always)
+pub fn FastCgiWriter.len(w: FastCgiWriter) -> u64 {
+    w.buf.len()
+}
+
+/// Return `true` when no bytes have been written.
+@inline(always)
+pub fn FastCgiWriter.is_empty(w: FastCgiWriter) -> bool {
+    w.buf.is_empty()
+}
+
+/// Clear buffered bytes while retaining allocated capacity.
+@inline(always)
+pub fn FastCgiWriter.clear(mut w: FastCgiWriter) {
+    w.buf.clear()
+}
+
+/// Borrow the encoded bytes written so far.
+@inline(always)
+pub fn FastCgiWriter.view_of(w: FastCgiWriter) -> [u8] {
+    w.buf.view_of()
+}
+
+/// Consume the writer and return its underlying `Vec<u8>`.
+pub fn FastCgiWriter.into_vec(move w: FastCgiWriter) -> Vec<u8> {
+    std.bytes.Bytes.into_vec(move w.buf)
+}
+
+/// Consume the writer and return its underlying `std.bytes.Bytes`.
+pub fn FastCgiWriter.into_bytes(move w: FastCgiWriter) -> std.bytes.Bytes {
+    w.buf
+}
+
+/// Append `count` zero bytes to `w.buf`.
+priv fn FastCgiWriter.push_zeros(mut w: FastCgiWriter, count: u64) {
+    let i: u64 = 0u64
+    while i < count {
+        w.buf.push_byte(0u8)
+        i += 1u64
+    }
+}
+
+/// Write a single FastCGI record with explicit `padding_len` (`0..=255`).
+pub fn FastCgiWriter.write_record_with_padding(
+    mut w: FastCgiWriter,
+    record_type: RecordType,
+    request_id: u16,
+    content: [u8],
+    padding_len: u8,
+) fails { FastCgiError } {
+    let clen: u64 = content.len()
+    if clen > FCGI_MAX_CONTENT_LEN {
+        fail .ContentTooLarge { length: clen }
+    }
+    let plen: u64 = padding_len.to_u64()
+    w.buf.reserve(FCGI_HEADER_LEN + clen + plen)
+    w.buf.push_byte(FCGI_VERSION_1)
+    w.buf.push_byte(record_type.to_u8())
+    w.buf.push_u16_be(request_id)
+    w.buf.push_u16_be(clen.to_u16())
+    w.buf.push_byte(padding_len)
+    w.buf.push_byte(0u8)
+    w.buf.push_bytes(content)
+    w.push_zeros(plen)
+}
+
+/// Write a single FastCGI record (`content.len() <= 65535`), applying `w.align8` padding.
+pub fn FastCgiWriter.write_record(
+    mut w: FastCgiWriter,
+    record_type: RecordType,
+    request_id: u16,
+    content: [u8],
+) fails { FastCgiError } {
+    let pad: u8 = if w.align8 { padding_for_align8(content.len()) } else { 0u8 }
+    w.write_record_with_padding(record_type, request_id, content, pad)?
+}
+
+/// Write an `FCGI_BEGIN_REQUEST` record.
+pub fn FastCgiWriter.write_begin_request(
+    mut w: FastCgiWriter,
+    request_id: u16,
+    body: BeginRequestBody,
+) fails { FastCgiError } {
+    let raw: [u8; 8] = body.to_array()
+    w.write_record(.BeginRequest, request_id, raw)?
+}
+
+/// Write an `FCGI_ABORT_REQUEST` record.
+pub fn FastCgiWriter.write_abort_request(mut w: FastCgiWriter, request_id: u16) fails { FastCgiError } {
+    let empty: [u8; 0] = []
+    w.write_record(.AbortRequest, request_id, empty)?
+}
+
+/// Write an `FCGI_END_REQUEST` record.
+pub fn FastCgiWriter.write_end_request(
+    mut w: FastCgiWriter,
+    request_id: u16,
+    body: EndRequestBody,
+) fails { FastCgiError } {
+    let raw: [u8; 8] = body.to_array()
+    w.write_record(.EndRequest, request_id, raw)?
+}
+
+/// Write an `FCGI_UNKNOWN_TYPE` management record (`request_id = 0`).
+pub fn FastCgiWriter.write_unknown_type(mut w: FastCgiWriter, unknown_type: u8) fails { FastCgiError } {
+    let raw: [u8; 8] = UnknownTypeBody.new(unknown_type).to_array()
+    w.write_record(.UnknownType, FCGI_NULL_REQUEST_ID, raw)?
+}
+
+/// Write an empty stream terminator record (`contentLength = 0`).
+pub fn FastCgiWriter.write_empty_stream(
+    mut w: FastCgiWriter,
+    record_type: RecordType,
+    request_id: u16,
+) fails { FastCgiError } {
+    let empty: [u8; 0] = []
+    w.write_record_with_padding(record_type, request_id, empty, 0u8)?
+}
+
+/// Write a stream payload (`Params`, `Stdin`, `Stdout`, `Stderr`, `Data`), automatically
+/// fragmenting payloads larger than `65,535` bytes into consecutive records and optionally
+/// emitting the empty terminator record.
+pub fn FastCgiWriter.write_stream(
+    mut w: FastCgiWriter,
+    record_type: RecordType,
+    request_id: u16,
+    payload: [u8],
+    emit_eof: bool,
+) fails { FastCgiError } {
+    let total: u64 = payload.len()
+    let off: u64 = 0u64
+    while off < total {
+        let rem: u64 = total - off
+        let chunk_len: u64 = if rem > FCGI_MAX_CONTENT_LEN { FCGI_MAX_CONTENT_LEN } else { rem }
+        w.write_record(record_type, request_id, payload[off..off + chunk_len])?
+        off += chunk_len
+    }
+    if emit_eof {
+        w.write_empty_stream(record_type, request_id)?
+    }
+}
+
+/// Write `FCGI_STDIN` stream records (auto-chunking `> 65,535` bytes) + optional empty terminator.
+pub fn FastCgiWriter.write_stdin(
+    mut w: FastCgiWriter,
+    request_id: u16,
+    payload: [u8],
+    emit_eof: bool,
+) fails { FastCgiError } {
+    w.write_stream(.Stdin, request_id, payload, emit_eof)?
+}
+
+/// Write `FCGI_STDOUT` stream records (auto-chunking `> 65,535` bytes) + optional empty terminator.
+pub fn FastCgiWriter.write_stdout(
+    mut w: FastCgiWriter,
+    request_id: u16,
+    payload: [u8],
+    emit_eof: bool,
+) fails { FastCgiError } {
+    w.write_stream(.Stdout, request_id, payload, emit_eof)?
+}
+
+/// Write `FCGI_STDERR` stream records (auto-chunking `> 65,535` bytes) + optional empty terminator.
+pub fn FastCgiWriter.write_stderr(
+    mut w: FastCgiWriter,
+    request_id: u16,
+    payload: [u8],
+    emit_eof: bool,
+) fails { FastCgiError } {
+    w.write_stream(.Stderr, request_id, payload, emit_eof)?
+}
+
+/// Write `FCGI_DATA` stream records (auto-chunking `> 65,535` bytes) + optional empty terminator.
+pub fn FastCgiWriter.write_data(
+    mut w: FastCgiWriter,
+    request_id: u16,
+    payload: [u8],
+    emit_eof: bool,
+) fails { FastCgiError } {
+    w.write_stream(.Data, request_id, payload, emit_eof)?
+}
+
+/// Write pre-encoded Name-Value bytes as `FCGI_PARAMS` record(s) (auto-chunking `> 65,535` bytes)
+/// + optional empty `FCGI_PARAMS` terminator.
+pub fn FastCgiWriter.write_params_raw(
+    mut w: FastCgiWriter,
+    request_id: u16,
+    encoded_params: [u8],
+    emit_eof: bool,
+) fails { FastCgiError } {
+    w.write_stream(.Params, request_id, encoded_params, emit_eof)?
+}
+
+/// Encode `pairs` into canonical Name-Value wire format and emit `FCGI_PARAMS` record(s)
+/// (automatically chunking `> 65,535` bytes across consecutive records) + optional empty terminator.
+pub fn FastCgiWriter.write_params(
+    mut w: FastCgiWriter,
+    request_id: u16,
+    pairs: [Param],
+    emit_eof: bool,
+) fails { FastCgiError } {
+    let encoded: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n: u64 = pairs.len()
+    while i < n {
+        encode_param_into(mut encoded, pairs[i].name.view_of(), pairs[i].value.view_of())?
+        i += 1u64
+    }
+    w.write_params_raw(request_id, encoded.view_of(), emit_eof)?
+}
+
+/// Emit an `FCGI_GET_VALUES` management record (`request_id = 0`) querying `names`.
+pub fn FastCgiWriter.write_get_values(mut w: FastCgiWriter, names: [str]) fails { FastCgiError } {
+    let encoded: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n: u64 = names.len()
+    while i < n {
+        encode_param_str_into(mut encoded, names[i], "")?
+        i += 1u64
+    }
+    w.write_record(.GetValues, FCGI_NULL_REQUEST_ID, encoded.view_of())?
+}
+
+/// Emit an `FCGI_GET_VALUES_RESULT` management record (`request_id = 0`) carrying `pairs`.
+pub fn FastCgiWriter.write_get_values_result(mut w: FastCgiWriter, pairs: [Param]) fails { FastCgiError } {
+    let encoded: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n: u64 = pairs.len()
+    while i < n {
+        encode_param_into(mut encoded, pairs[i].name.view_of(), pairs[i].value.view_of())?
+        i += 1u64
+    }
+    w.write_record(.GetValuesResult, FCGI_NULL_REQUEST_ID, encoded.view_of())?
+}
+
+/// Begin an open record inside `w.buf` and return its start byte offset mark.
+/// Append payload bytes (via `write_param` / `write_param_str`) and pair with `end_record`.
+pub fn FastCgiWriter.begin_record(
+    mut w: FastCgiWriter,
+    record_type: RecordType,
+    request_id: u16,
+) -> u64 {
+    let start: u64 = w.buf.len()
+    w.buf.push_byte(FCGI_VERSION_1)
+    w.buf.push_byte(record_type.to_u8())
+    w.buf.push_u16_be(request_id)
+    w.buf.push_u16_be(0u16)
+    w.buf.push_byte(0u8)
+    w.buf.push_byte(0u8)
+    start
+}
+
+/// Append a canonical Name-Value pair directly onto `w.buf` (typically between `begin_record` and `end_record`).
+pub fn FastCgiWriter.write_param(mut w: FastCgiWriter, name: [u8], value: [u8]) fails { FastCgiError } {
+    encode_param_into(mut w.buf, name, value)?
+}
+
+/// Append a canonical UTF-8 Name-Value pair directly onto `w.buf`.
+pub fn FastCgiWriter.write_param_str(mut w: FastCgiWriter, name: str, value: str) fails { FastCgiError } {
+    encode_param_str_into(mut w.buf, name, value)?
+}
+
+/// Finalize a record started with `begin_record`, backpatching `content_length` and `padding_length`
+/// and appending zero padding if `w.align8` is enabled.
+pub fn FastCgiWriter.end_record(mut w: FastCgiWriter, start_mark: u64) fails { FastCgiError } {
+    if w.buf.len() < start_mark + FCGI_HEADER_LEN {
+        fail .BufferTooSmall { needed: FCGI_HEADER_LEN, available: 0u64 }
+    }
+    let clen: u64 = w.buf.len() - (start_mark + FCGI_HEADER_LEN)
+    if clen > FCGI_MAX_CONTENT_LEN {
+        fail .ContentTooLarge { length: clen }
+    }
+    let pad: u8 = if w.align8 { padding_for_align8(clen) } else { 0u8 }
+    w.push_zeros(pad.to_u64())
+    w.buf.put_u16_be(start_mark + 4u64, clen.to_u16())
+    w.buf.set(start_mark + 6u64, pad)
+}

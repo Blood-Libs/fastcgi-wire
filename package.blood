@@ -1,0 +1,22 @@
+/// Pure Blood FastCGI 1.0 Specification binary wire codec:
+/// - Strict 8-byte Big-Endian `RecordHeader` parser/encoder covering all 11 record types
+///   (`FCGI_BEGIN_REQUEST`..`FCGI_UNKNOWN_TYPE`), `Role` (`Responder`/`Authorizer`/`Filter`),
+///   `ProtocolStatus` (`RequestComplete`/`CantMpxConn`/`Overloaded`/`UnknownRole`), `FCGI_KEEP_CONN`,
+///   and 0..255 byte padding
+/// - Fixed structured bodies (`BeginRequestBody`, `EndRequestBody`, `UnknownTypeBody`) and complete
+///   Name-Value pair variable-length codec (1-byte `< 128` / 4-byte `>= 128` masked `0x7FFF_FFFF`)
+/// - Zero-allocation `@derive(Copy)` streaming views & iterators (`RecordView`, `RecordIter`,
+///   `ParamView`, `ParamIter`), proven under `@budget(max_heap_allocs: 0)`
+/// - Multiplexed `request_id` reassembler (`RequestAccumulator`, `FastCgiSession`,
+///   `RequestIdAllocator`, `ManagementCapabilities` for `FCGI_GET_VALUES`) handling arbitrarily
+///   fragmented `PARAMS`/`STDIN`/`STDOUT`/`STDERR`/`DATA` streams across record boundaries
+/// - Zero-allocation `SliceFastCgiWriter` and growable `FastCgiWriter` with automatic >65,535-byte
+///   record chunking and optional 8-byte alignment padding.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "fastcgi_wire"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

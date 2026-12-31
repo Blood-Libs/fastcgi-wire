@@ -1,0 +1,159 @@
+# `fastcgi_wire` — Pure Blood Zero-Alloc FastCGI 1.0 Binary Wire Codec
+
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/fastcgi-wire@v0.1.0 --name fastcgi_wire` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
+Clean-room, strict **FastCGI 1.0 Specification** binary wire codec in pure **Blood `v0.0.26`**,
+interoperable byte-for-byte with `ferronweb/cegla` (`cegla-fcgi 0.2.3`), nginx, Apache `mod_proxy_fcgi`,
+and PHP-FPM peers.
+
+Core capabilities:
+
+- **Strict FastCGI 1.0 §3.3 Framing & Enumerations (`record.blood`, `error.blood`):**
+  - 8-byte Big-Endian `RecordHeader` parser/encoder covering `FCGI_VERSION_1 = 1`, all 11 record
+    types (`BeginRequest = 1` .. `UnknownType = 11`), `Role` (`Responder = 1`, `Authorizer = 2`,
+    `Filter = 3`), `ProtocolStatus` (`RequestComplete = 0`, `CantMpxConn = 1`, `Overloaded = 2`,
+    `UnknownRole = 3`), `FCGI_KEEP_CONN`, `0..255` byte padding, and `padding_for_align8`.
+  - Strict validation mode (`RecordHeader.parse_strict`, `RecordView.parse_strict`,
+    `RecordIter.strict`) enforcing management (`request_id == 0`) vs application
+    (`request_id != 0`) invariants and fixed 8-byte discrete body lengths.
+- **Structured Bodies & Variable-Length Name-Value Codec (`body.blood`):**
+  - Fixed 8-byte `BeginRequestBody` (`role`, `flags`, `keep_conn()`), `EndRequestBody`
+    (`app_status`, `protocol_status`), and `UnknownTypeBody` (`unknown_type`).
+  - Complete FastCGI 1.0 §3.4 Name-Value length codec: 1-byte (`< 128`, MSB `0`) and 4-byte
+    Big-Endian (`>= 128`, MSB `1`, 31-bit value masked `0x7FFF_FFFF`), accepting both canonical
+    and spec-permitted non-canonical 4-byte small lengths on decode while strictly rejecting
+    truncation and lengths `> 0x7FFF_FFFF` before any allocation.
+  - Zero-allocation `@derive(Copy)` `RecordView`, `RecordIter`, `ParamView`, and `ParamIter`
+    (proven under `@budget(max_heap_allocs: 0)`).
+- **Multiplexing, Cross-Boundary Reassembly & Management (`session.blood`):**
+  - `RequestAccumulator` reassembles fragmented `PARAMS` (including individual Name-Value pairs
+    split mid-length or mid-value across consecutive `FCGI_PARAMS` records), `STDIN`, `DATA`,
+    `STDOUT`, and `STDERR` streams with empty-terminator tracking and `AbortRequest`/`EndRequest`
+    state transitions.
+  - `FastCgiSession` multiplexes interleaved `request_id`s in a deterministic O(log N) sorted
+    table (immune to HashDoS, `caps: []`), enforces optional `max_active_requests` and
+    `max_stream_bytes` DoS bounds, and handles `FCGI_GET_VALUES` / `FCGI_GET_VALUES_RESULT` /
+    `FCGI_UNKNOWN_TYPE`.
+  - `ManagementCapabilities` answers `FCGI_GET_VALUES` (`FCGI_MAX_CONNS`, `FCGI_MAX_REQS`,
+    `FCGI_MPXS_CONNS`) per §4.1, and `RequestIdAllocator` allocates `1..=65535` while permanently
+    reserving `0 = FCGI_NULL_REQUEST_ID`.
+- **Zero-Alloc & Growable Writers (`writer.blood`):**
+  - `SliceFastCgiWriter` writes directly into caller-provided `mut [u8]` with **0 heap
+    allocations** (proven under `@budget(max_heap_allocs: 0)`), supporting `begin_record` /
+    `write_param` / `write_param_str` / `end_record` length backpatching, optional 8-byte zero
+    alignment padding, and automatic `> 65,535`-byte record fragmentation via `write_stream`.
+  - `FastCgiWriter` (`std.bytes.Bytes`) mirrors the full API for growable encoding with
+    bit-for-bit identical output.
+
+Design highlights:
+
+- **Pure & freestanding:** `caps: []`, `0 unsafe`, `0 extern service`, zero external dependencies
+  (`std` only), zero I/O — compiles identically to native LLVM, BIR VM, and freestanding
+  `wasm32-unknown-unknown` with **0 host imports**.
+- **Verified:** Passes `blood check`, `blood test --engine vm` (45 test suites including
+  `@budget(max_heap_allocs: 0)` proofs, `std.Tape` property tests, and zero-trap fuzzing), and
+  `blood lint` with `0 lint findings` and no suppressions.
+
+## Installation
+
+Add `fastcgi_wire` to your `package.blood`:
+
+```blood
+Package {
+    name: "my_fcgi_gateway"
+    src: "."
+    deps: [
+        Dep { name: "fastcgi_wire", git: "https://github.com/Blood-Libs/fastcgi-wire", tag: "v0.1.0", caps: [] }
+    ]
+    caps: []
+}
+```
+
+## Quick Start
+
+### Zero-Alloc Stream & Parameter Inspection (`0` Heap Allocations)
+
+```blood
+let it: fastcgi_wire.RecordIter = fastcgi_wire.RecordIter.strict(wire_bytes)
+loop {
+    let .Some(rec) = it.next()? else { break }
+    match rec.header.record_type {
+        .BeginRequest => {
+            let beg: fastcgi_wire.BeginRequestBody = rec.as_begin_request()?
+            let _ = beg.keep_conn()
+        },
+        .Params => {
+            let pit: fastcgi_wire.ParamIter = rec.params()
+            if pit.find_value_str("REQUEST_METHOD")? is .Some(method) {
+                let _ = method
+            }
+        },
+        .EndRequest => {
+            let endb: fastcgi_wire.EndRequestBody = rec.as_end_request()?
+            let _ = endb.app_status
+        },
+        _ => {},
+    }
+}
+```
+
+### Canonical Zero-Alloc Encoding (`SliceFastCgiWriter`)
+
+```blood
+let buf: [u8; 512] = [0u8; 512]
+let w: fastcgi_wire.SliceFastCgiWriter = fastcgi_wire.SliceFastCgiWriter.new()
+w.write_begin_request(mut buf, 1u16, fastcgi_wire.BeginRequestBody.responder(true))?
+
+let pmark: u64 = w.begin_record(mut buf, .Params, 1u16)?
+w.write_param_str(mut buf, "REQUEST_METHOD", "POST")?
+w.write_param_str(mut buf, "SCRIPT_FILENAME", "/var/www/app/index.php")?
+w.end_record(mut buf, pmark)?
+w.write_empty_stream(mut buf, .Params, 1u16)?
+w.write_end_request(mut buf, 1u16, fastcgi_wire.EndRequestBody.complete(0u32))?
+
+let wire: [u8] = buf[0u64..w.written_len()]
+```
+
+### Multiplexed Stream Reassembly (`FastCgiSession`)
+
+```blood
+let sess: fastcgi_wire.FastCgiSession = fastcgi_wire.FastCgiSession.new()
+let _ = sess.feed_stream(wire_bytes)?
+if sess.take_request(1u16) is .Some(req) {
+    let params: Vec<fastcgi_wire.Param> = req.decoded_params()?
+    let _ = params.len()
+}
+```
+
+## Parity & Coverage vs Upstream (`cegla-fcgi 0.2.3` / FastCGI 1.0 Spec)
+
+| Feature / Area | `fastcgi_wire` `v0.1.0` | Upstream `cegla-fcgi 0.2.3` | Notes |
+|---|---|---|---|
+| 8-byte BE `RecordHeader` & All 11 Record Types | Complete (strict + lenient modes) | Complete (`Record` + `constants`) | `fastcgi_wire` validates `version == 1`, `1..=11`, and `request_id` rules |
+| Roles (`Responder`/`Authorizer`/`Filter`) & `FCGI_KEEP_CONN` | Typed `BeginRequestBody` | `Role` enum + manual slice indexing | Full 8-byte encode/decode |
+| `EndRequestBody` & `UnknownTypeBody` | Typed 8-byte codecs | `ProtocolStatus` enum + raw bytes | `RequestComplete`/`CantMpxConn`/`Overloaded`/`UnknownRole` |
+| Name-Value Codec (`1B < 128` / `4B >= 128` masked `0x7FFFFFFF`) | Zero-alloc `ParamIter` + owned `Param` | Owned `NameValuePair` (`Vec<u8>`) | Bounds-checked before allocation against 2 GiB declared lengths |
+| Padding (`0..255B` & 8-byte alignment) | Automatic optional 8B zero-pad + custom `0..255B` | Automatic 8B zero-pad in `Record::new` | Bit-for-bit identical wire headers and padding |
+| Stream Fragmentation `> 65,535B` | Automatic in `SliceFastCgiWriter` & `FastCgiWriter` | Handled in async `client`/`server` layer | Both zero-alloc slice and growable `Bytes` writers |
+| Multiplexing & Cross-Boundary `PARAMS` Reassembly | `RequestAccumulator` + `FastCgiSession` + `RequestIdAllocator` | Async `server`/`client` + `IdAllocator` | Deterministic O(log N) table, optional DoS byte/request limits |
+| `FCGI_GET_VALUES` / `FCGI_GET_VALUES_RESULT` | `ManagementCapabilities` helper | Inline in `server.rs` | Omits unknown variables per §4.1 |
+| Zero-Alloc Hot Path (`0` heap allocs) | Proven under `@budget(max_heap_allocs: 0)` | Allocates `Vec<u8>` per record/pair | `RecordIter`, `ParamIter`, `SliceFastCgiWriter` |
+| Freestanding `wasm32-unknown-unknown` (`0` host imports) | Supported (`caps: []`, `0` deps) | Supported (`default-features = false`) | Pure in-memory wire codec |
+| Async TCP / Unix Socket & CGI-to-HTTP Bridge | Out of scope (v0.1.0 pure wire codec) | Optional `client`/`server` features via `tokio`/`cegla` | I/O transport intentionally decoupled from wire core |
+
+## Known Limitations
+
+- `fastcgi_wire` `v0.1.0` focuses strictly on the pure binary FastCGI 1.0 wire and multiplexing
+  state layer (`caps: []`, zero I/O); TCP / Unix domain socket listeners and HTTP/1.1 CGI header
+  translation (`Status:`, `Location:`, `Set-Cookie:`) are intentionally decoupled from the wire
+  core.
+- `RecordIter` and `ParamIter` operate on contiguous `[u8]` slices; callers reading from partial
+  network sockets should buffer until `RecordHeader.parse` + `header.wire_len()` bytes arrive
+  before advancing, or feed complete records incrementally into `FastCgiSession.feed_record`.
+
+## Credits & License
+
+Licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
+Upstream attribution and FastCGI 1.0 Specification references are documented in [`NOTICE.md`](NOTICE.md).

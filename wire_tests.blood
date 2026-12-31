@@ -1,0 +1,905 @@
+/// Comprehensive unit, protocol specification, upstream `cegla-fcgi 0.2.3` byte-vector parity,
+/// multi-chunk >65,535B framing, cross-boundary `PARAMS` reassembly, multiplexing, and error tests
+/// for `fastcgi_wire`.
+namespace fastcgi_wire
+
+// ---------------------------------------------------------------------------
+// 1. Constants, Enumerations & All 11 Record Types
+// ---------------------------------------------------------------------------
+
+test "all_eleven_record_types_roundtrip_and_classification" {
+    let raw: u8 = 1u8
+    while raw <= 11u8 {
+        let rt: RecordType = RecordType.from_u8(raw)?
+        assert rt.to_u8() == raw
+        assert RecordType.try_from_u8(raw) == .Some(rt)
+        assert rt.name().len() > 5u64
+        let is_mgmt: bool = raw == 9u8 || raw == 10u8 || raw == 11u8
+        assert rt.is_management() == is_mgmt
+        let is_stream: bool = raw >= 4u8 && raw <= 8u8
+        assert rt.is_stream() == is_stream
+        assert rt.is_discrete() == !is_stream
+        raw += 1u8
+    }
+    assert RecordType.try_from_u8(0u8).is_none()
+    assert RecordType.try_from_u8(12u8).is_none()
+    assert RecordType.try_from_u8(255u8).is_none()
+}
+
+test "roles_and_protocol_statuses_roundtrip" {
+    assert Role.from_u16(1u16)? == .Responder
+    assert Role.from_u16(2u16)? == .Authorizer
+    assert Role.from_u16(3u16)? == .Filter
+    assert Role.Responder.to_u16() == 1u16
+    assert Role.Authorizer.to_u16() == 2u16
+    assert Role.Filter.to_u16() == 3u16
+    assert Role.Responder.name() == "FCGI_RESPONDER"
+    assert Role.Authorizer.name() == "FCGI_AUTHORIZER"
+    assert Role.Filter.name() == "FCGI_FILTER"
+    assert Role.try_from_u16(0u16).is_none()
+    assert Role.try_from_u16(4u16).is_none()
+
+    assert ProtocolStatus.from_u8(0u8)? == .RequestComplete
+    assert ProtocolStatus.from_u8(1u8)? == .CantMpxConn
+    assert ProtocolStatus.from_u8(2u8)? == .Overloaded
+    assert ProtocolStatus.from_u8(3u8)? == .UnknownRole
+    assert ProtocolStatus.RequestComplete.to_u8() == 0u8
+    assert ProtocolStatus.CantMpxConn.to_u8() == 1u8
+    assert ProtocolStatus.Overloaded.to_u8() == 2u8
+    assert ProtocolStatus.UnknownRole.to_u8() == 3u8
+    assert ProtocolStatus.RequestComplete.name() == "FCGI_REQUEST_COMPLETE"
+    assert ProtocolStatus.UnknownRole.name() == "FCGI_UNKNOWN_ROLE"
+    assert ProtocolStatus.try_from_u8(4u8).is_none()
+}
+
+// ---------------------------------------------------------------------------
+// 2. Upstream `cegla-fcgi 0.2.3` Byte-Vector Parity Tests
+// ---------------------------------------------------------------------------
+
+test "upstream_cegla_record_byte_vectors" {
+    // Upstream cegla-fcgi test_empty_content: type=1, request_id=1234 (0x04D2), content=[]
+    let w1: FastCgiWriter = FastCgiWriter.new()
+    w1.write_record(.BeginRequest, 1234u16, [])?
+    let exp1: [u8; 8] = [1u8, 1u8, 4u8, 210u8, 0u8, 0u8, 0u8, 0u8]
+    assert std.bytes.eq(w1.view_of(), exp1)
+
+    // Upstream cegla-fcgi test_content_length_5: type=2, request_id=5678 (0x162E), content="Hello", pad=3
+    let w2: FastCgiWriter = FastCgiWriter.new()
+    w2.write_record(.AbortRequest, 5678u16, [72u8, 101u8, 108u8, 108u8, 111u8])?
+    let exp2: [u8; 16] = [
+        1u8, 2u8, 22u8, 46u8, 0u8, 5u8, 3u8, 0u8,
+        72u8, 101u8, 108u8, 108u8, 111u8, 0u8, 0u8, 0u8,
+    ]
+    assert std.bytes.eq(w2.view_of(), exp2)
+    let v2: RecordView = RecordView.parse(exp2)?
+    assert v2.header.record_type == .AbortRequest
+    assert v2.header.request_id == 5678u16
+    assert v2.padding_len == 3u8
+    assert v2.padding.len() == 3u64
+    assert std.bytes.eq(v2.content, [72u8, 101u8, 108u8, 108u8, 111u8])
+
+    // Upstream cegla-fcgi test_content_length_8_no_padding: type=3, id=9012 (0x2334), "12345678", pad=0
+    let w3: FastCgiWriter = FastCgiWriter.new()
+    w3.write_record(.EndRequest, 9012u16, [49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8])?
+    let exp3: [u8; 16] = [
+        1u8, 3u8, 35u8, 52u8, 0u8, 8u8, 0u8, 0u8,
+        49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8,
+    ]
+    assert std.bytes.eq(w3.view_of(), exp3)
+}
+
+test "upstream_cegla_name_value_pair_byte_vectors" {
+    // Upstream test_short_name_and_value: "HOST" => "localhost"
+    let b1: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_param_str_into(mut b1, "HOST", "localhost")?
+    let exp1: [u8; 15] = [
+        0x04u8, 0x09u8,
+        72u8, 79u8, 83u8, 84u8,
+        108u8, 111u8, 99u8, 97u8, 108u8, 104u8, 111u8, 115u8, 116u8,
+    ]
+    assert std.bytes.eq(b1.view_of(), exp1)
+
+    // Upstream test_long_name_and_value: 130 'N's => 135 'V's
+    let name: Vec<u8> = Vec.filled(130u64, 78u8)
+    let val: Vec<u8> = Vec.filled(135u64, 86u8)
+    let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_param_into(mut b2, name.view_of(), val.view_of())?
+    let view2: [u8] = b2.view_of()
+    assert view2.len() == 4u64 + 4u64 + 130u64 + 135u64
+    let exp_hdr: [u8; 8] = [0x80u8, 0x00u8, 0x00u8, 0x82u8, 0x80u8, 0x00u8, 0x00u8, 0x87u8]
+    assert std.bytes.eq(view2[0u64..8u64], exp_hdr)
+
+    let it: ParamIter = ParamIter.new(view2)
+    let .Some(p) = it.next()? else { assert false }
+    assert std.bytes.eq(p.name, name.view_of())
+    assert std.bytes.eq(p.value, val.view_of())
+    assert it.next()?.is_none()
+
+    // Upstream test_empty_name_and_value: "" => ""
+    let b3: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_param_str_into(mut b3, "", "")?
+    assert std.bytes.eq(b3.view_of(), [0u8, 0u8])
+}
+
+// ---------------------------------------------------------------------------
+// 3. Structured Discrete Bodies (`BeginRequest`, `EndRequest`, `UnknownType`)
+// ---------------------------------------------------------------------------
+
+test "begin_request_body_roles_and_keep_conn_flags" {
+    let b1: BeginRequestBody = BeginRequestBody.responder(true)
+    assert b1.role == .Responder
+    assert b1.keep_conn()
+    assert b1.flags == FCGI_KEEP_CONN
+    let raw1: [u8; 8] = b1.to_array()
+    assert std.bytes.eq(raw1, [0u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert BeginRequestBody.parse(raw1)? == b1
+
+    let b2: BeginRequestBody = BeginRequestBody.authorizer(false)
+    assert !b2.keep_conn()
+    assert BeginRequestBody.parse(b2.to_array())? == b2
+
+    let b3: BeginRequestBody = BeginRequestBody.filter(true)
+    assert b3.keep_conn()
+    assert BeginRequestBody.parse(b3.to_array())? == b3
+
+    // Non-zero reserved bytes are ignored per spec §5.1, extra flag bits preserved in `flags`
+    let raw_extra: [u8; 8] = [0u8, 3u8, 0x05u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8]
+    let parsed: BeginRequestBody = BeginRequestBody.parse(raw_extra)?
+    assert parsed.role == .Filter
+    assert parsed.flags == 0x05u8
+    assert parsed.keep_conn()
+}
+
+test "end_request_body_all_statuses_and_app_status" {
+    let e0: EndRequestBody = EndRequestBody.complete(0x1234_5678u32)
+    let raw0: [u8; 8] = e0.to_array()
+    assert std.bytes.eq(raw0, [0x12u8, 0x34u8, 0x56u8, 0x78u8, 0u8, 0u8, 0u8, 0u8])
+    assert EndRequestBody.parse(raw0)? == e0
+
+    let e1: EndRequestBody = EndRequestBody.cant_mpx_conn()
+    assert EndRequestBody.parse(e1.to_array())? == e1
+    let e2: EndRequestBody = EndRequestBody.overloaded()
+    assert EndRequestBody.parse(e2.to_array())? == e2
+    let e3: EndRequestBody = EndRequestBody.unknown_role()
+    assert EndRequestBody.parse(e3.to_array())? == e3
+
+    // High-bit appStatus (e.g. negative exit status 0xFFFF_FFFF)
+    let e_neg: EndRequestBody = EndRequestBody.complete(0xFFFF_FFFFu32)
+    assert EndRequestBody.parse(e_neg.to_array())? == e_neg
+}
+
+test "unknown_type_body_roundtrip" {
+    let u: UnknownTypeBody = UnknownTypeBody.new(99u8)
+    let raw: [u8; 8] = u.to_array()
+    assert std.bytes.eq(raw, [99u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert UnknownTypeBody.parse(raw)? == u
+
+    let out: [u8; 8] = [0u8; 8]
+    u.encode_into(mut out)?
+    assert std.bytes.eq(out, raw)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Name-Value Codec Exact Boundaries (0, 1, 127, 128, 16384, 0x7FFFFFFF)
+// ---------------------------------------------------------------------------
+
+test "nv_length_exact_boundary_127_and_128" {
+    assert encoded_nv_length_size(0u64)? == 1u64
+    assert encoded_nv_length_size(127u64)? == 1u64
+    assert encoded_nv_length_size(128u64)? == 4u64
+    assert encoded_nv_length_size(65535u64)? == 4u64
+    assert encoded_nv_length_size(0x7FFF_FFFFu64)? == 4u64
+
+    // Exact 127 bytes -> 1-byte length 0x7F
+    let n127: Vec<u8> = Vec.filled(127u64, 97u8)
+    let v127: Vec<u8> = Vec.filled(127u64, 98u8)
+    let b127: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_param_into(mut b127, n127.view_of(), v127.view_of())?
+    let s127: [u8] = b127.view_of()
+    assert s127.len() == 1u64 + 1u64 + 127u64 + 127u64
+    assert s127[0u64] == 0x7Fu8
+    assert s127[1u64] == 0x7Fu8
+
+    // Exact 128 bytes -> 4-byte length 0x80 0x00 0x00 0x80
+    let n128: Vec<u8> = Vec.filled(128u64, 99u8)
+    let v128: Vec<u8> = Vec.filled(128u64, 100u8)
+    let b128: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_param_into(mut b128, n128.view_of(), v128.view_of())?
+    let s128: [u8] = b128.view_of()
+    assert s128.len() == 4u64 + 4u64 + 128u64 + 128u64
+    assert std.bytes.eq(s128[0u64..8u64], [0x80u8, 0x00u8, 0x00u8, 0x80u8, 0x80u8, 0x00u8, 0x00u8, 0x80u8])
+
+    let it127: ParamIter = ParamIter.new(s127)
+    let .Some(p127) = it127.next()? else { assert false }
+    assert p127.name.len() == 127u64
+    assert p127.value.len() == 127u64
+    assert it127.is_exhausted()
+
+    let it128: ParamIter = ParamIter.new(s128)
+    let .Some(p128) = it128.next()? else { assert false }
+    assert p128.name.len() == 128u64
+    assert p128.value.len() == 128u64
+    assert it128.is_exhausted()
+}
+
+test "nv_length_max_31bit_and_overflow_rejection" {
+    let buf: [u8; 4] = [0u8; 4]
+    let used: u64 = encode_nv_length_into(0x7FFF_FFFFu64, mut buf, 0u64)?
+    assert used == 4u64
+    assert std.bytes.eq(buf, [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8])
+    let (decoded, consumed): (u32, u64) = decode_nv_length(buf, 0u64)?
+    assert decoded == 0x7FFF_FFFFu32
+    assert consumed == 4u64
+
+    // Non-canonical 4-byte encoding of small length (permitted by FastCGI 1.0 §3.4)
+    let noncanon: [u8; 4] = [0x80u8, 0x00u8, 0x00u8, 0x05u8]
+    let (d2, c2): (u32, u64) = decode_nv_length(noncanon, 0u64)?
+    assert d2 == 5u32
+    assert c2 == 4u64
+
+    // Overflow >= 2^31 must fail with ParamLengthOverflow without mutating buffer
+    let overflow_res: Result<u64, FastCgiError> = try encode_nv_length_into(0x8000_0000u64, mut buf, 0u64)
+    let overflow_failed: bool = match overflow_res {
+        .Err(.ParamLengthOverflow { length }) => length == 0x8000_0000u64,
+        _ => false,
+    }
+    assert overflow_failed
+}
+
+test "nv_mixed_1b_and_4b_combinations_and_find_value" {
+    // All 4 combinations: (1B,1B), (1B,4B), (4B,1B), (4B,4B)
+    let long_key: Vec<u8> = Vec.filled(140u64, 75u8)
+    let long_val: Vec<u8> = Vec.filled(190u64, 86u8)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_param_str_into(mut buf, "REQUEST_METHOD", "POST")?
+    encode_param_into(mut buf, std.bytes.of_str("HTTP_COOKIE").view_of(), long_val.view_of())?
+    encode_param_into(mut buf, long_key.view_of(), std.bytes.of_str("ok").view_of())?
+    encode_param_into(mut buf, long_key.view_of(), long_val.view_of())?
+
+    let it: ParamIter = ParamIter.new(buf.view_of())
+    assert it.count_all()? == 4u64
+
+    let .Some(method) = it.find_value_str("REQUEST_METHOD")? else { assert false }
+    assert std.bytes.eq(method, std.bytes.of_str("POST").view_of())
+
+    let .Some(cookie) = it.find_value_str("HTTP_COOKIE")? else { assert false }
+    assert cookie.len() == 190u64
+
+    let .Some(v_short) = it.find_value(long_key.view_of())? else { assert false }
+    assert std.bytes.eq(v_short, std.bytes.of_str("ok").view_of())
+
+    assert it.find_value_str("NON_EXISTENT")?.is_none()
+}
+
+// ---------------------------------------------------------------------------
+// 5. Padding 0..7B and Explicit Custom Padding up to 255B
+// ---------------------------------------------------------------------------
+
+test "padding_alignment_0_through_7_and_max_255" {
+    let clen: u64 = 0u64
+    while clen <= 16u64 {
+        let payload: Vec<u8> = Vec.filled(clen, (clen + 65u64).to_u8())
+        let w: FastCgiWriter = FastCgiWriter.new()
+        w.write_record(.Stdin, 1u16, payload.view_of())?
+        let wire: [u8] = w.view_of()
+        assert (wire.len() & 7u64) == 0u64
+        let rec: RecordView = RecordView.parse_strict(wire)?
+        let expected_pad: u8 = padding_for_align8(clen)
+        assert rec.padding_len == expected_pad
+        assert rec.padding.len() == expected_pad.to_u64()
+        assert std.bytes.eq(rec.content, payload.view_of())
+        clen += 1u64
+    }
+
+    // Explicit max padding 255 bytes
+    let wmax: FastCgiWriter = FastCgiWriter.new()
+    wmax.write_record_with_padding(.Stdout, 42u16, std.bytes.of_str("abc").view_of(), 255u8)?
+    assert wmax.len() == 8u64 + 3u64 + 255u64
+    let rmax: RecordView = RecordView.parse_strict(wmax.view_of())?
+    assert rmax.padding_len == 255u8
+    assert rmax.padding.len() == 255u64
+    assert std.bytes.eq(rmax.content, std.bytes.of_str("abc").view_of())
+}
+
+// ---------------------------------------------------------------------------
+// 6. Multi-Chunk Stream Fragmentation > 65,535 Bytes (`FastCgiWriter` & `SliceFastCgiWriter`)
+// ---------------------------------------------------------------------------
+
+test "fastcgi_writer_auto_chunks_payload_over_65535_bytes" {
+    // 140,000 bytes -> 3 chunks: 65535 + 65535 + 8930 + 1 empty terminator = 4 records
+    let total: u64 = 140_000u64
+    let payload: Vec<u8> = Vec.with_capacity(total)
+    let i: u64 = 0u64
+    while i < total {
+        payload.push(((i * 131u64 + 17u64) & 0xFFu64).to_u8())
+        i += 1u64
+    }
+
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_stdout(9u16, payload.view_of(), true)?
+    let wire: [u8] = w.view_of()
+
+    let it: RecordIter = RecordIter.strict(wire)
+    let rec_count: u64 = 0u64
+    let reassembled: Vec<u8> = Vec.with_capacity(total)
+    let saw_eof: bool = false
+    loop {
+        let .Some(rec) = it.next()? else { break }
+        assert rec.header.record_type == .Stdout
+        assert rec.header.request_id == 9u16
+        if rec.is_empty_terminator() {
+            saw_eof = true
+        } else {
+            let j: u64 = 0u64
+            while j < rec.content.len() {
+                reassembled.push(rec.content[j])
+                j += 1u64
+            }
+        }
+        rec_count += 1u64
+    }
+    assert rec_count == 4u64
+    assert saw_eof
+    assert reassembled.len() == total
+    assert std.bytes.eq(reassembled.view_of(), payload.view_of())
+}
+
+test "slice_writer_auto_chunks_payload_over_65535_bytes" {
+    // 70,000 bytes -> 2 chunks (65535 + 4465) + 1 empty terminator = 3 records
+    let total: u64 = 70_000u64
+    let payload: Vec<u8> = Vec.with_capacity(total)
+    let i: u64 = 0u64
+    while i < total {
+        payload.push(((i ^ (i >> 8u64)) & 0xFFu64).to_u8())
+        i += 1u64
+    }
+
+    // 2 chunks (8+65535+1 = 65544, 8+4465+7 = 4480) + 1 empty (8) = 70032 bytes
+    let out: Vec<u8> = Vec.filled(72_000u64, 0u8)
+    let sw: SliceFastCgiWriter = SliceFastCgiWriter.new()
+    sw.write_stream(mut out.view_of_mut(), .Stdin, 5u16, payload.view_of(), true)?
+    let written: u64 = sw.written_len()
+    assert written == 65544u64 + 4480u64 + 8u64
+
+    let it: RecordIter = RecordIter.strict(out.view_of()[0u64..written])
+    let .Some(r1) = it.next()? else { assert false }
+    assert r1.content.len() == 65535u64
+    assert r1.padding_len == 1u8
+    let .Some(r2) = it.next()? else { assert false }
+    assert r2.content.len() == 4465u64
+    assert r2.padding_len == 7u8
+    let .Some(r3) = it.next()? else { assert false }
+    assert r3.is_empty_terminator()
+    assert it.next()?.is_none()
+}
+
+test "params_stream_over_65535_bytes_splits_and_reassembles" {
+    // 1000 pairs of ~75 bytes each (~75,000 bytes) -> automatically split across 2 PARAMS records + EOF
+    let pairs: Vec<Param> = []
+    let i: u64 = 0u64
+    while i < 1000u64 {
+        pairs.push(Param.from_str(
+            "HTTP_X_HEADER_${i}",
+            "value-payload-for-large-params-stream-test-entry-number-${i}",
+        ))
+        i += 1u64
+    }
+
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_begin_request(11u16, BeginRequestBody.responder(true))?
+    w.write_params(11u16, pairs.view_of(), true)?
+    w.write_stdin(11u16, [], true)?
+
+    let sess: FastCgiSession = FastCgiSession.new()
+    let events: Vec<FeedEvent> = sess.feed_stream(w.view_of())?
+    // BeginRequest + 2 PARAMS chunks + PARAMS EOF + STDIN EOF = 5 events
+    assert events.len() == 5u64
+
+    let .Some(req) = sess.take_request(11u16) else { assert false }
+    assert req.is_input_complete()
+    let decoded: Vec<Param> = req.decoded_params()?
+    assert decoded.len() == 1000u64
+    assert std.bytes.eq(decoded[0u64].name.view_of(), std.bytes.of_str("HTTP_X_HEADER_0").view_of())
+    assert std.bytes.eq(
+        decoded[999u64].value.view_of(),
+        std.bytes.of_str("value-payload-for-large-params-stream-test-entry-number-999").view_of(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 7. Cross-Record-Boundary Name-Value Pair Splitting (`RequestAccumulator`)
+// ---------------------------------------------------------------------------
+
+test "params_single_pair_split_across_five_tiny_records" {
+    // Encode 3 Name-Value pairs (including a 4-byte >=128B value), then slice every 7 bytes across
+    // multiple FCGI_PARAMS records — splitting right inside 4-byte length prefixes and payloads!
+    let encoded: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_param_str_into(mut encoded, "REQUEST_METHOD", "PUT")?
+    let long_val: Vec<u8> = Vec.filled(160u64, 120u8)
+    encode_param_into(mut encoded, std.bytes.of_str("HTTP_AUTHORIZATION").view_of(), long_val.view_of())?
+    encode_param_str_into(mut encoded, "SCRIPT_FILENAME", "/var/www/app/index.php")?
+
+    let raw: [u8] = encoded.view_of()
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_begin_request(33u16, BeginRequestBody.responder(false))?
+    let off: u64 = 0u64
+    while off < raw.len() {
+        let end: u64 = if off + 7u64 < raw.len() { off + 7u64 } else { raw.len() }
+        w.write_record(.Params, 33u16, raw[off..end])?
+        off = end
+    }
+    w.write_empty_stream(.Params, 33u16)?
+
+    let sess: FastCgiSession = FastCgiSession.new()
+    let _ = sess.feed_stream(w.view_of())?
+    let .Some(req) = sess.take_request(33u16) else { assert false }
+    assert req.params_closed
+    assert !req.keep_conn()
+    let pit: ParamIter = req.params_iter()
+    assert pit.count_all()? == 3u64
+    let .Some(m) = pit.find_value_str("REQUEST_METHOD")? else { assert false }
+    assert std.bytes.eq(m, std.bytes.of_str("PUT").view_of())
+    let .Some(auth) = pit.find_value_str("HTTP_AUTHORIZATION")? else { assert false }
+    assert std.bytes.eq(auth, long_val.view_of())
+    let .Some(sf) = pit.find_value_str("SCRIPT_FILENAME")? else { assert false }
+    assert std.bytes.eq(sf, std.bytes.of_str("/var/www/app/index.php").view_of())
+}
+
+// ---------------------------------------------------------------------------
+// 8. Multiplexed `FastCgiSession`, `Filter` Role (`DATA`), `AbortRequest`, `GetValues`
+// ---------------------------------------------------------------------------
+
+test "multiplexed_three_concurrent_requests_interleaved" {
+    let w: FastCgiWriter = FastCgiWriter.new()
+    // Interleave request 10 (Responder), request 20 (Authorizer), request 30 (Filter)
+    w.write_begin_request(10u16, BeginRequestBody.responder(true))?
+    w.write_begin_request(20u16, BeginRequestBody.authorizer(true))?
+    w.write_begin_request(30u16, BeginRequestBody.filter(true))?
+
+    w.write_params(20u16, [Param.from_str("REMOTE_USER", "alice")], true)?
+    w.write_params(10u16, [Param.from_str("REQUEST_METHOD", "POST")], true)?
+    w.write_params(30u16, [Param.from_str("FCGI_DATA_LENGTH", "11")], true)?
+
+    w.write_stdin(10u16, std.bytes.of_str("hello ").view_of(), false)?
+    w.write_stdin(20u16, [], true)?
+    w.write_stdin(30u16, std.bytes.of_str("in-stream").view_of(), true)?
+    w.write_stdin(10u16, std.bytes.of_str("world").view_of(), true)?
+    w.write_data(30u16, std.bytes.of_str("file-bytes!").view_of(), true)?
+
+    w.write_stdout(10u16, std.bytes.of_str("Status: 200 OK\r\n\r\nA").view_of(), true)?
+    w.write_stderr(10u16, std.bytes.of_str("trace1").view_of(), true)?
+    w.write_abort_request(20u16)?
+    w.write_end_request(20u16, EndRequestBody.complete(130u32))?
+    w.write_end_request(10u16, EndRequestBody.complete(0u32))?
+    w.write_end_request(30u16, EndRequestBody.complete(0u32))?
+
+    let sess: FastCgiSession = FastCgiSession.new()
+    let _ = sess.feed_stream(w.view_of())?
+    assert sess.active_count() == 3u64
+
+    let .Some(r10) = sess.take_request(10u16) else { assert false }
+    assert r10.role == .Responder
+    assert r10.is_input_complete()
+    assert r10.is_ended()
+    assert std.bytes.eq(r10.stdin.view_of(), std.bytes.of_str("hello world").view_of())
+    assert std.bytes.eq(r10.stdout.view_of(), std.bytes.of_str("Status: 200 OK\r\n\r\nA").view_of())
+    assert std.bytes.eq(r10.stderr.view_of(), std.bytes.of_str("trace1").view_of())
+
+    let .Some(r20) = sess.take_request(20u16) else { assert false }
+    assert r20.role == .Authorizer
+    assert r20.aborted
+    assert r20.end_request == .Some(EndRequestBody.complete(130u32))
+
+    let .Some(r30) = sess.take_request(30u16) else { assert false }
+    assert r30.role == .Filter
+    assert r30.is_input_complete()
+    assert std.bytes.eq(r30.data.view_of(), std.bytes.of_str("file-bytes!").view_of())
+    assert sess.active_count() == 0u64
+}
+
+test "management_get_values_and_result_roundtrip" {
+    let caps: ManagementCapabilities = ManagementCapabilities.new(64u32, 512u32, true)
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_get_values([VAR_MAX_CONNS, VAR_MAX_REQS, VAR_MPXS_CONNS, "UNKNOWN_VAR"])?
+
+    let qrec: RecordView = RecordView.parse_strict(w.view_of())?
+    assert qrec.header.record_type == .GetValues
+    assert qrec.header.request_id == FCGI_NULL_REQUEST_ID
+
+    let resp_wire: Vec<u8> = caps.build_get_values_result(qrec.content, true)?
+    let rrec: RecordView = RecordView.parse_strict(resp_wire.view_of())?
+    assert rrec.header.record_type == .GetValuesResult
+    assert rrec.header.request_id == FCGI_NULL_REQUEST_ID
+
+    let pit: ParamIter = rrec.params()
+    // UNKNOWN_VAR omitted per FastCGI 1.0 §4.1
+    assert pit.count_all()? == 3u64
+    let .Some(v1) = pit.find_value_str(VAR_MAX_CONNS)? else { assert false }
+    assert std.bytes.eq(v1, std.bytes.of_str("64").view_of())
+    let .Some(v2) = pit.find_value_str(VAR_MAX_REQS)? else { assert false }
+    assert std.bytes.eq(v2, std.bytes.of_str("512").view_of())
+    let .Some(v3) = pit.find_value_str(VAR_MPXS_CONNS)? else { assert false }
+    assert std.bytes.eq(v3, std.bytes.of_str("1").view_of())
+
+    // Feed both into FastCgiSession
+    let sess: FastCgiSession = FastCgiSession.new()
+    let ev1: FeedEvent = sess.feed_record(qrec)?
+    assert ev1 == .GetValues { query_count: 4u64 }
+    let ev2: FeedEvent = sess.feed_record(rrec)?
+    assert ev2 == .GetValuesResult { pair_count: 3u64 }
+    assert sess.last_get_values.len() == 4u64
+    assert sess.last_get_values_result.len() == 3u64
+}
+
+test "request_id_allocator_reserves_zero_and_reuses_released_ids" {
+    let alloc: RequestIdAllocator = RequestIdAllocator.new()
+    assert alloc.is_used(0u16)
+    assert !alloc.mark_used(0u16)
+    assert !alloc.release(0u16)
+    assert alloc.active_count() == 0u64
+
+    let .Some(id1) = alloc.allocate() else { assert false }
+    let .Some(id2) = alloc.allocate() else { assert false }
+    let .Some(id3) = alloc.allocate() else { assert false }
+    assert id1 == 1u16
+    assert id2 == 2u16
+    assert id3 == 3u16
+    assert alloc.active_count() == 3u64
+
+    assert alloc.mark_used(1000u16)
+    assert !alloc.mark_used(1000u16)
+    assert alloc.is_used(1000u16)
+    assert alloc.release(2u16)
+    assert !alloc.release(2u16)
+    let .Some(reused) = alloc.allocate() else { assert false }
+    assert reused == 2u16
+}
+
+// ---------------------------------------------------------------------------
+// 9. `begin_record` / `end_record` & Slice vs Growable Bit-for-Bit Parity
+// ---------------------------------------------------------------------------
+
+test "slice_writer_and_growable_writer_bit_for_bit_parity" {
+    let out: [u8; 512] = [0u8; 512]
+    let sw: SliceFastCgiWriter = SliceFastCgiWriter.new()
+    sw.write_begin_request(mut out, 42u16, BeginRequestBody.responder(true))?
+    let sm: u64 = sw.begin_record(mut out, .Params, 42u16)?
+    sw.write_param_str(mut out, "REQUEST_METHOD", "GET")?
+    sw.write_param_str(mut out, "SCRIPT_FILENAME", "/var/www/app/index.php")?
+    sw.write_param_str(mut out, "SERVER_NAME", "app.example.test")?
+    sw.end_record(mut out, sm)?
+    sw.write_empty_stream(mut out, .Params, 42u16)?
+    sw.write_end_request(mut out, 42u16, EndRequestBody.complete(0u32))?
+
+    let gw: FastCgiWriter = FastCgiWriter.new()
+    gw.write_begin_request(42u16, BeginRequestBody.responder(true))?
+    let gm: u64 = gw.begin_record(.Params, 42u16)
+    gw.write_param_str("REQUEST_METHOD", "GET")?
+    gw.write_param_str("SCRIPT_FILENAME", "/var/www/app/index.php")?
+    gw.write_param_str("SERVER_NAME", "app.example.test")?
+    gw.end_record(gm)?
+    gw.write_empty_stream(.Params, 42u16)?
+    gw.write_end_request(42u16, EndRequestBody.complete(0u32))?
+
+    assert sw.written_len() == gw.len()
+    assert std.bytes.eq(out[0u64..sw.written_len()], gw.view_of())
+}
+
+test "unaligned_writer_emits_zero_padding" {
+    let sw: SliceFastCgiWriter = SliceFastCgiWriter.unaligned()
+    let out: [u8; 64] = [0xAAu8; 64]
+    sw.write_record(mut out, .Stdin, 1u16, std.bytes.of_str("abc").view_of())?
+    assert sw.written_len() == 11u64
+    let r1: RecordView = RecordView.parse_strict(out[0u64..11u64])?
+    assert r1.padding_len == 0u8
+    assert std.bytes.eq(r1.content, std.bytes.of_str("abc").view_of())
+
+    let gw: FastCgiWriter = FastCgiWriter.unaligned()
+    gw.write_record(.Stdin, 1u16, std.bytes.of_str("abc").view_of())?
+    assert gw.len() == 11u64
+    assert std.bytes.eq(gw.view_of(), out[0u64..11u64])
+}
+
+// ---------------------------------------------------------------------------
+// 10. Comprehensive Error Handling & Protocol Violation Tests
+// ---------------------------------------------------------------------------
+
+test "error_invalid_version_and_unknown_record_type" {
+    let bad_ver: [u8; 8] = [2u8, 1u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8]
+    let r1: Result<RecordHeader, FastCgiError> = try RecordHeader.parse(bad_ver)
+    assert r1 == .Err(.InvalidVersion { version: 2u8 })
+
+    let bad_type0: [u8; 8] = [1u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8]
+    let r2: Result<RecordHeader, FastCgiError> = try RecordHeader.parse(bad_type0)
+    assert r2 == .Err(.UnknownRecordType { raw: 0u8 })
+
+    let bad_type12: [u8; 8] = [1u8, 12u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8]
+    let r3: Result<RecordHeader, FastCgiError> = try RecordHeader.parse(bad_type12)
+    assert r3 == .Err(.UnknownRecordType { raw: 12u8 })
+}
+
+test "error_truncated_header_content_and_padding" {
+    // Header too short (5 bytes)
+    let r1: Result<RecordView, FastCgiError> = try RecordView.parse([1u8, 5u8, 0u8, 1u8, 0u8])
+    assert r1 == .Err(.Truncated { needed: 8u64, available: 5u64 })
+
+    // Content truncated (claims 10 bytes, only 4 supplied)
+    let short_body: [u8; 12] = [1u8, 5u8, 0u8, 1u8, 0u8, 10u8, 0u8, 0u8, 1u8, 2u8, 3u8, 4u8]
+    let r2: Result<RecordView, FastCgiError> = try RecordView.parse(short_body)
+    assert r2 == .Err(.Truncated { needed: 18u64, available: 12u64 })
+
+    // Padding truncated (content=4, pad=4 => needs 16, only 14 supplied)
+    let short_pad: [u8; 14] = [
+        1u8, 5u8, 0u8, 1u8, 0u8, 4u8, 4u8, 0u8,
+        65u8, 66u8, 67u8, 68u8, 0u8, 0u8,
+    ]
+    let r3: Result<RecordView, FastCgiError> = try RecordView.parse(short_pad)
+    assert r3 == .Err(.Truncated { needed: 16u64, available: 14u64 })
+}
+
+test "error_strict_request_id_and_trailing_bytes" {
+    // Management record with non-zero request_id -> InvalidManagementRequestId
+    let bad_mgmt: [u8; 8] = [1u8, 9u8, 0u8, 5u8, 0u8, 0u8, 0u8, 0u8]
+    let r1: Result<RecordView, FastCgiError> = try RecordView.parse_strict(bad_mgmt)
+    assert r1 == .Err(.InvalidManagementRequestId { record_type: 9u8, request_id: 5u16 })
+
+    // Application record with request_id == 0 -> InvalidApplicationRequestId
+    let bad_app: [u8; 8] = [1u8, 5u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let r2: Result<RecordView, FastCgiError> = try RecordView.parse_strict(bad_app)
+    assert r2 == .Err(.InvalidApplicationRequestId { record_type: 5u8, request_id: 0u16 })
+
+    // Trailing byte after valid record -> TrailingBytes
+    let trailing: [u8; 9] = [1u8, 5u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0xFFu8]
+    let r3: Result<RecordView, FastCgiError> = try RecordView.parse(trailing)
+    assert r3 == .Err(.TrailingBytes { remaining: 1u64 })
+}
+
+test "error_invalid_fixed_body_lengths_and_enum_values" {
+    // Short BeginRequestBody (7 bytes)
+    let r1: Result<BeginRequestBody, FastCgiError> = try BeginRequestBody.parse([0u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8])
+    assert r1 == .Err(.InvalidBodyLength { record_type: 1u8, expected: 8u64, actual: 7u64 })
+
+    // Invalid Role = 99
+    let r2: Result<BeginRequestBody, FastCgiError> = try BeginRequestBody.parse([0u8, 99u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert r2 == .Err(.InvalidRole { raw: 99u16 })
+
+    // Invalid ProtocolStatus = 9
+    let r3: Result<EndRequestBody, FastCgiError> = try EndRequestBody.parse([0u8, 0u8, 0u8, 0u8, 9u8, 0u8, 0u8, 0u8])
+    assert r3 == .Err(.InvalidProtocolStatus { raw: 9u8 })
+
+    // Non-empty AbortRequest in strict mode
+    let bad_abort: [u8; 10] = [1u8, 2u8, 0u8, 1u8, 0u8, 2u8, 0u8, 0u8, 0u8, 0u8]
+    let r4: Result<RecordView, FastCgiError> = try RecordView.parse_strict(bad_abort)
+    assert r4 == .Err(.InvalidBodyLength { record_type: 2u8, expected: 0u64, actual: 2u64 })
+}
+
+test "error_truncated_param_variants_and_2gib_dos_length" {
+    // 1. Truncated 4-byte name length (only 2 bytes after MSB)
+    let p1: [u8; 3] = [0x80u8, 0x00u8, 0x01u8]
+    let it1: ParamIter = ParamIter.new(p1)
+    let r1: Result<Option<ParamView>, FastCgiError> = try it1.next()
+    assert r1 == .Err(.TruncatedParam { offset: 0u64, needed: 4u64, available: 3u64 })
+
+    // 2. Missing value length byte after 1-byte name length
+    let p2: [u8; 1] = [0x04u8]
+    let it2: ParamIter = ParamIter.new(p2)
+    let r2: Result<Option<ParamView>, FastCgiError> = try it2.next()
+    assert r2 == .Err(.TruncatedParam { offset: 1u64, needed: 1u64, available: 0u64 })
+
+    // 3. Adversarial 2 GiB (0x7FFF_FFFF) declared name length with 0 bytes of payload — rejected
+    // immediately without allocating!
+    let p3: [u8; 5] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x00u8]
+    let it3: ParamIter = ParamIter.new(p3)
+    let r3: Result<Option<ParamView>, FastCgiError> = try it3.next()
+    assert r3 == .Err(.TruncatedParam { offset: 0u64, needed: 0x7FFF_FFFFu64, available: 0u64 })
+
+    // 4. Truncated payload mid-value
+    let p4: [u8; 7] = [0x03u8, 0x05u8, 65u8, 66u8, 67u8, 88u8, 89u8]
+    let it4: ParamIter = ParamIter.new(p4)
+    let r4: Result<Option<ParamView>, FastCgiError> = try it4.next()
+    assert r4 == .Err(.TruncatedParam { offset: 0u64, needed: 8u64, available: 5u64 })
+}
+
+test "error_session_duplicate_unknown_closed_ended_and_limits" {
+    let sess: FastCgiSession = FastCgiSession.with_limits(ManagementCapabilities.default(), 1u64, 10u64)
+
+    // Unknown request ID before BEGIN_REQUEST
+    let w_unk: FastCgiWriter = FastCgiWriter.new()
+    w_unk.write_stdin(9u16, std.bytes.of_str("a").view_of(), false)?
+    let r_unk: Result<Vec<FeedEvent>, FastCgiError> = try sess.feed_stream(w_unk.view_of())
+    assert r_unk == .Err(.UnknownRequestId { request_id: 9u16 })
+
+    // Start request 1
+    let w1: FastCgiWriter = FastCgiWriter.new()
+    w1.write_begin_request(1u16, BeginRequestBody.responder(true))?
+    let _ = sess.feed_stream(w1.view_of())?
+
+    // Duplicate request 1
+    let r_dup: Result<Vec<FeedEvent>, FastCgiError> = try sess.feed_stream(w1.view_of())
+    assert r_dup == .Err(.DuplicateRequestId { request_id: 1u16 })
+
+    // Exceed max_active_requests (1) with request 2
+    let w2: FastCgiWriter = FastCgiWriter.new()
+    w2.write_begin_request(2u16, BeginRequestBody.responder(true))?
+    let r_lim_req: Result<Vec<FeedEvent>, FastCgiError> = try sess.feed_stream(w2.view_of())
+    assert r_lim_req == .Err(.LimitExceeded { limit: 1u64, actual: 2u64 })
+
+    // Exceed max_stream_bytes (10) on stdin
+    let w_big: FastCgiWriter = FastCgiWriter.new()
+    w_big.write_stdin(1u16, std.bytes.of_str("0123456789ABCDEF").view_of(), false)?
+    let r_lim_bytes: Result<Vec<FeedEvent>, FastCgiError> = try sess.feed_stream(w_big.view_of())
+    assert r_lim_bytes == .Err(.LimitExceeded { limit: 10u64, actual: 16u64 })
+
+    // Close stdin then send another stdin chunk -> StreamAlreadyClosed
+    let w_close: FastCgiWriter = FastCgiWriter.new()
+    w_close.write_empty_stream(.Stdin, 1u16)?
+    let _ = sess.feed_stream(w_close.view_of())?
+    let r_closed: Result<Vec<FeedEvent>, FastCgiError> = try sess.feed_stream(w_close.view_of())
+    assert r_closed == .Err(.StreamAlreadyClosed { request_id: 1u16, record_type: 5u8 })
+
+    // End request 1 then send another record -> RequestAlreadyEnded
+    let w_end: FastCgiWriter = FastCgiWriter.new()
+    w_end.write_end_request(1u16, EndRequestBody.complete(0u32))?
+    let _ = sess.feed_stream(w_end.view_of())?
+    let r_ended: Result<Vec<FeedEvent>, FastCgiError> = try sess.feed_stream(w_end.view_of())
+    assert r_ended == .Err(.RequestAlreadyEnded { request_id: 1u16 })
+}
+
+test "error_writer_buffer_too_small_and_content_too_large" {
+    let small: [u8; 4] = [0u8; 4]
+    let sw: SliceFastCgiWriter = SliceFastCgiWriter.new()
+    let r_small: Result<(), FastCgiError> = try sw.write_begin_request(mut small, 1u16, BeginRequestBody.responder(true))
+    assert r_small == .Err(.BufferTooSmall { needed: 16u64, available: 4u64 })
+
+    // Single write_record rejects content > 65535
+    let huge: Vec<u8> = Vec.filled(65536u64, 0u8)
+    let gw: FastCgiWriter = FastCgiWriter.new()
+    let r_huge: Result<(), FastCgiError> = try gw.write_record(.Stdin, 1u16, huge.view_of())
+    assert r_huge == .Err(.ContentTooLarge { length: 65536u64 })
+}
+
+test "param_view_utf8_helpers_and_invalid_utf8" {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_param_str_into(mut buf, "SCRIPT_NAME", "/café/index.php")?
+    encode_param_into(mut buf, [0xFFu8, 0xFEu8], [0x80u8])?
+
+    let it: ParamIter = ParamIter.new(buf.view_of())
+    let .Some(p1) = it.next()? else { assert false }
+    assert p1.name_eq_str("SCRIPT_NAME")
+    assert p1.value_eq_str("/café/index.php")
+    assert p1.name_str()? == "SCRIPT_NAME"
+    assert p1.value_str()? == "/café/index.php"
+
+    let .Some(p2) = it.next()? else { assert false }
+    let r_name: Result<str, FastCgiError> = try p2.name_str()
+    assert r_name == .Err(.InvalidUtf8)
+    let r_val: Result<str, FastCgiError> = try p2.value_str()
+    assert r_val == .Err(.InvalidUtf8)
+}
+
+test "record_iter_peek_header_and_record_to_owned" {
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_begin_request(77u16, BeginRequestBody.responder(true))?
+    w.write_stdin(77u16, std.bytes.of_str("payload").view_of(), true)?
+
+    let it: RecordIter = RecordIter.strict(w.view_of())
+    assert it.position() == 0u64
+    assert it.remaining() == w.len()
+    let .Some(peek1) = it.peek_header()? else { assert false }
+    assert peek1.record_type == .BeginRequest
+    assert peek1.request_id == 77u16
+    // Peek does not advance position
+    assert it.position() == 0u64
+
+    let .Some(rec1) = it.next()? else { assert false }
+    let owned1: Record = rec1.to_owned()
+    assert owned1.header == rec1.header
+    assert std.bytes.eq(owned1.content.view_of(), rec1.content)
+
+    let .Some(rec2) = it.next()? else { assert false }
+    assert rec2.header.record_type == .Stdin
+    assert rec2.wire_len() == 16u64
+    let .Some(rec3) = it.next()? else { assert false }
+    assert rec3.is_empty_terminator()
+    assert it.is_exhausted()
+    assert it.peek_header()?.is_none()
+}
+
+test "record_new_owned_constructor_and_validation" {
+    let r: Record = Record.new(.Stdout, 5u16, std.bytes.of_str("hello"), true)?
+    assert r.header.version == FCGI_VERSION_1
+    assert r.header.content_length == 5u16
+    assert r.header.padding_length == 3u8
+    assert r.header.wire_len() == 16u64
+
+    let r_unaligned: Record = Record.new(.Stdout, 5u16, std.bytes.of_str("hello"), false)?
+    assert r_unaligned.header.padding_length == 0u8
+    assert r_unaligned.header.wire_len() == 13u64
+}
+
+test "all_eleven_record_types_wire_encode_decode_matrix" {
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_begin_request(1u16, BeginRequestBody.filter(true))?
+    w.write_abort_request(1u16)?
+    w.write_end_request(1u16, EndRequestBody.overloaded())?
+    w.write_params(1u16, [Param.from_str("K", "V")], false)?
+    w.write_stdin(1u16, std.bytes.of_str("in").view_of(), false)?
+    w.write_stdout(1u16, std.bytes.of_str("out").view_of(), false)?
+    w.write_stderr(1u16, std.bytes.of_str("err").view_of(), false)?
+    w.write_data(1u16, std.bytes.of_str("dat").view_of(), false)?
+    w.write_get_values([VAR_MAX_CONNS])?
+    w.write_get_values_result([Param.from_str(VAR_MAX_CONNS, "64")])?
+    w.write_unknown_type(77u8)?
+
+    let it: RecordIter = RecordIter.strict(w.view_of())
+    let seen: u8 = 1u8
+    while seen <= 11u8 {
+        let .Some(rec) = it.next()? else { assert false }
+        assert rec.header.record_type.to_u8() == seen
+        assert (rec.wire_len() & 7u64) == 0u64
+        seen += 1u8
+    }
+    assert it.next()?.is_none()
+}
+
+test "session_request_id_reuse_after_take_and_unknown_type_event" {
+    let sess: FastCgiSession = FastCgiSession.new()
+    let w1: FastCgiWriter = FastCgiWriter.new()
+    w1.write_begin_request(5u16, BeginRequestBody.responder(true))?
+    w1.write_params(5u16, [Param.from_str("RUN", "1")], true)?
+    w1.write_stdin(5u16, [], true)?
+    w1.write_end_request(5u16, EndRequestBody.complete(0u32))?
+    w1.write_unknown_type(99u8)?
+
+    let events1: Vec<FeedEvent> = sess.feed_stream(w1.view_of())?
+    assert events1.len() == 6u64
+    assert sess.last_unknown_type == .Some(99u8)
+    let .Some(first_view) = sess.get_request(5u16) else { assert false }
+    assert first_view.is_ended()
+    let .Some(_) = sess.take_request(5u16) else { assert false }
+    assert sess.get_request(5u16).is_none()
+
+    // Request ID 5 can now be reused on the kept-alive session
+    let w2: FastCgiWriter = FastCgiWriter.new()
+    w2.write_begin_request(5u16, BeginRequestBody.responder(true))?
+    w2.write_params(5u16, [Param.from_str("RUN", "2")], true)?
+    w2.write_stdin(5u16, [], true)?
+    let _ = sess.feed_stream(w2.view_of())?
+    let .Some(req2) = sess.take_request(5u16) else { assert false }
+    let .Some(run_val) = req2.params_iter().find_value_str("RUN")? else { assert false }
+    assert std.bytes.eq(run_val, std.bytes.of_str("2").view_of())
+}
+
+test "record_iter_partial_second_record_fails_without_advancing_past_valid_first" {
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_begin_request(1u16, BeginRequestBody.responder(true))?
+    w.write_stdin(1u16, std.bytes.of_str("abcdef").view_of(), false)?
+    let full: [u8] = w.view_of()
+    // Cut 3 bytes off the second record
+    let cut: [u8] = full[0u64..full.len() - 3u64]
+
+    let it: RecordIter = RecordIter.strict(cut)
+    let .Some(r1) = it.next()? else { assert false }
+    assert r1.header.record_type == .BeginRequest
+    assert it.position() == 16u64
+
+    let r2: Result<Option<RecordView>, FastCgiError> = try it.next()
+    assert r2 is .Err(.Truncated { .. })
+    // Position remains cleanly at start of second record
+    assert it.position() == 16u64
+}
+
+test "fastcgi_writer_clear_and_reuse_capacity" {
+    let w: FastCgiWriter = FastCgiWriter.with_capacity(128u64, true)
+    assert w.is_empty()
+    w.write_begin_request(1u16, BeginRequestBody.responder(true))?
+    assert w.len() == 16u64
+    w.clear()
+    assert w.is_empty()
+    w.write_end_request(1u16, EndRequestBody.complete(7u32))?
+    let b: std.bytes.Bytes = FastCgiWriter.into_bytes(move w)
+    let rec: RecordView = RecordView.parse_strict(b.view_of())?
+    let endb: EndRequestBody = rec.as_end_request()?
+    assert endb.app_status == 7u32
+    assert endb.protocol_status == .RequestComplete
+}

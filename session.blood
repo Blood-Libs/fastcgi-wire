@@ -1,0 +1,556 @@
+/// FastCGI 1.0 stream reassembler, multiplexed `request_id` session tracker, `FCGI_GET_VALUES`
+/// capability resolver, and 1..=65535 request ID bitmap allocator.
+namespace fastcgi_wire
+
+// ---------------------------------------------------------------------------
+// Management Capabilities (`FCGI_GET_VALUES` / `FCGI_GET_VALUES_RESULT`, §4.1)
+// ---------------------------------------------------------------------------
+
+/// Application-advertised management capabilities answered to `FCGI_GET_VALUES` queries.
+@derive(Copy, Eq, Show)
+pub struct ManagementCapabilities {
+    /// `FCGI_MAX_CONNS`: maximum concurrent transport connections accepted.
+    pub max_conns: u32
+    /// `FCGI_MAX_REQS`: maximum concurrent requests accepted across all connections.
+    pub max_reqs: u32
+    /// `FCGI_MPXS_CONNS`: whether this application multiplexes concurrent requests per connection.
+    pub mpxs_conns: bool
+}
+
+/// Default conservative FastCGI 1.0 capabilities (`max_conns = 100`, `max_reqs = 1000`, `mpxs_conns = true`).
+pub fn ManagementCapabilities.default() -> ManagementCapabilities {
+    ManagementCapabilities {
+        max_conns: 100u32,
+        max_reqs: 1000u32,
+        mpxs_conns: true,
+    }
+}
+
+/// Construct custom FastCGI management capabilities.
+pub fn ManagementCapabilities.new(
+    max_conns: u32,
+    max_reqs: u32,
+    mpxs_conns: bool,
+) -> ManagementCapabilities {
+    ManagementCapabilities { max_conns, max_reqs, mpxs_conns }
+}
+
+/// Resolve a single `FCGI_GET_VALUES` variable name (`FCGI_MAX_CONNS`, `FCGI_MAX_REQS`,
+/// `FCGI_MPXS_CONNS`) to its ASCII decimal value string, or `.None` for unrecognized variables (§4.1).
+pub fn ManagementCapabilities.resolve_var(caps: ManagementCapabilities, name: [u8]) -> Option<str> {
+    if std.bytes.eq(name, std.bytes.of_str(VAR_MAX_CONNS).view_of()) {
+        return .Some("${caps.max_conns}")
+    }
+    if std.bytes.eq(name, std.bytes.of_str(VAR_MAX_REQS).view_of()) {
+        return .Some("${caps.max_reqs}")
+    }
+    if std.bytes.eq(name, std.bytes.of_str(VAR_MPXS_CONNS).view_of()) {
+        return .Some(if caps.mpxs_conns { "1" } else { "0" })
+    }
+    .None
+}
+
+/// Parse an incoming `FCGI_GET_VALUES` record content and encode the corresponding
+/// `FCGI_GET_VALUES_RESULT` wire record (omitting unrecognized variable names per §4.1).
+pub fn ManagementCapabilities.build_get_values_result(
+    caps: ManagementCapabilities,
+    query_content: [u8],
+    align8: bool,
+) -> Vec<u8> fails { FastCgiError } {
+    let it: ParamIter = ParamIter.new(query_content)
+    let pairs: Vec<Param> = []
+    loop {
+        let .Some(q) = it.next()? else { break }
+        if caps.resolve_var(q.name) is .Some(val) {
+            pairs.push(Param.from_bytes(q.name, std.bytes.of_str(val).view_of()))
+        }
+    }
+    let w: FastCgiWriter = FastCgiWriter.with_capacity(64u64, align8)
+    w.write_get_values_result(pairs.view_of())?
+    FastCgiWriter.into_vec(move w)
+}
+
+// ---------------------------------------------------------------------------
+// Per-Request Stream Reassembler (`RequestAccumulator`)
+// ---------------------------------------------------------------------------
+
+/// Reassembles fragmented FastCGI 1.0 records for a single `request_id`, including Name-Value pairs
+/// split across consecutive `FCGI_PARAMS` records and multi-chunk `STDIN`/`DATA`/`STDOUT`/`STDERR`.
+@derive(Eq, Show)
+pub struct RequestAccumulator {
+    pub request_id: u16
+    pub role: Role
+    pub flags: u8
+    /// Contiguous raw `FCGI_PARAMS` bytes (parseable zero-alloc via `params_iter()`).
+    pub params_raw: Vec<u8>
+    pub params_closed: bool
+    pub stdin: Vec<u8>
+    pub stdin_closed: bool
+    pub data: Vec<u8>
+    pub data_closed: bool
+    pub stdout: Vec<u8>
+    pub stdout_closed: bool
+    pub stderr: Vec<u8>
+    pub stderr_closed: bool
+    pub aborted: bool
+    pub end_request: Option<EndRequestBody>
+}
+
+/// Create a new `RequestAccumulator` initialized from a `BeginRequestBody`.
+pub fn RequestAccumulator.new(request_id: u16, begin: BeginRequestBody) -> RequestAccumulator {
+    RequestAccumulator {
+        request_id,
+        role: begin.role,
+        flags: begin.flags,
+        params_raw: [],
+        params_closed: false,
+        stdin: [],
+        stdin_closed: false,
+        data: [],
+        data_closed: false,
+        stdout: [],
+        stdout_closed: false,
+        stderr: [],
+        stderr_closed: false,
+        aborted: false,
+        end_request: .None,
+    }
+}
+
+/// Return `true` if `FCGI_KEEP_CONN` was set in the originating `FCGI_BEGIN_REQUEST`.
+@inline(always)
+pub fn RequestAccumulator.keep_conn(req: RequestAccumulator) -> bool {
+    (req.flags & FCGI_KEEP_CONN) != 0u8
+}
+
+/// Return `true` once `FCGI_END_REQUEST` has been received for this request.
+@inline(always)
+pub fn RequestAccumulator.is_ended(req: RequestAccumulator) -> bool {
+    req.end_request.is_some()
+}
+
+/// Return `true` when all required client-to-application input streams are terminated by empty records.
+/// (`Params` + `Stdin`, and also `Data` when `role == .Filter` per FastCGI 1.0 §6.4.)
+@inline(always)
+pub fn RequestAccumulator.is_input_complete(req: RequestAccumulator) -> bool {
+    if !req.params_closed || !req.stdin_closed {
+        return false
+    }
+    if req.role == .Filter {
+        return req.data_closed
+    }
+    true
+}
+
+/// Return a zero-allocation `ParamIter` over the reassembled `FCGI_PARAMS` byte stream.
+@inline(always)
+pub fn RequestAccumulator.params_iter(req: RequestAccumulator) -> ParamIter {
+    ParamIter.new(req.params_raw.view_of())
+}
+
+/// Decode all reassembled `FCGI_PARAMS` pairs into an owned `Vec<Param>`.
+pub fn RequestAccumulator.decoded_params(req: RequestAccumulator) -> Vec<Param> fails { FastCgiError } {
+    decode_params(req.params_raw.view_of())?
+}
+
+/// Append `src` bytes into `dst`, enforcing optional `max_bytes` (`0` means unbounded).
+priv fn append_stream_bytes(
+    mut dst: Vec<u8>,
+    src: [u8],
+    max_bytes: u64,
+) fails { FastCgiError } {
+    let n: u64 = src.len()
+    if max_bytes > 0u64 && dst.len() + n > max_bytes {
+        fail .LimitExceeded { limit: max_bytes, actual: dst.len() + n }
+    }
+    let i: u64 = 0u64
+    while i < n {
+        dst.push(src[i])
+        i += 1u64
+    }
+}
+
+/// Feed a single `RecordView` belonging to `req.request_id` into this accumulator (with optional
+/// per-stream byte cap `max_stream_bytes`, where `0` = unbounded).
+pub fn RequestAccumulator.feed_bounded(
+    mut req: RequestAccumulator,
+    rec: RecordView,
+    max_stream_bytes: u64,
+) -> FeedEvent fails { FastCgiError } {
+    let rid: u16 = rec.header.request_id
+    if rid != req.request_id {
+        fail .UnknownRequestId { request_id: rid }
+    }
+    if req.end_request.is_some() {
+        fail .RequestAlreadyEnded { request_id: rid }
+    }
+    match rec.header.record_type {
+        .BeginRequest => fail .DuplicateRequestId { request_id: rid },
+        .AbortRequest => {
+            if rec.content.len() != 0u64 {
+                fail .InvalidBodyLength {
+                    record_type: RecordType.AbortRequest.to_u8(),
+                    expected: 0u64,
+                    actual: rec.content.len(),
+                }
+            }
+            req.aborted = true
+            .AbortRequest { request_id: rid }
+        },
+        .EndRequest => {
+            let body: EndRequestBody = EndRequestBody.parse(rec.content)?
+            req.end_request = .Some(body)
+            .EndRequest { request_id: rid, body }
+        },
+        .Params => {
+            if req.params_closed {
+                fail .StreamAlreadyClosed { request_id: rid, record_type: RecordType.Params.to_u8() }
+            }
+            let n: u64 = rec.content.len()
+            if n == 0u64 {
+                req.params_closed = true
+                return .ParamsChunk { request_id: rid, bytes_len: 0u64, eof: true }
+            }
+            append_stream_bytes(mut req.params_raw, rec.content, max_stream_bytes)?
+            .ParamsChunk { request_id: rid, bytes_len: n, eof: false }
+        },
+        .Stdin => {
+            if req.stdin_closed {
+                fail .StreamAlreadyClosed { request_id: rid, record_type: RecordType.Stdin.to_u8() }
+            }
+            let n: u64 = rec.content.len()
+            if n == 0u64 {
+                req.stdin_closed = true
+                return .StdinChunk { request_id: rid, bytes_len: 0u64, eof: true }
+            }
+            append_stream_bytes(mut req.stdin, rec.content, max_stream_bytes)?
+            .StdinChunk { request_id: rid, bytes_len: n, eof: false }
+        },
+        .Stdout => {
+            if req.stdout_closed {
+                fail .StreamAlreadyClosed { request_id: rid, record_type: RecordType.Stdout.to_u8() }
+            }
+            let n: u64 = rec.content.len()
+            if n == 0u64 {
+                req.stdout_closed = true
+                return .StdoutChunk { request_id: rid, bytes_len: 0u64, eof: true }
+            }
+            append_stream_bytes(mut req.stdout, rec.content, max_stream_bytes)?
+            .StdoutChunk { request_id: rid, bytes_len: n, eof: false }
+        },
+        .Stderr => {
+            if req.stderr_closed {
+                fail .StreamAlreadyClosed { request_id: rid, record_type: RecordType.Stderr.to_u8() }
+            }
+            let n: u64 = rec.content.len()
+            if n == 0u64 {
+                req.stderr_closed = true
+                return .StderrChunk { request_id: rid, bytes_len: 0u64, eof: true }
+            }
+            append_stream_bytes(mut req.stderr, rec.content, max_stream_bytes)?
+            .StderrChunk { request_id: rid, bytes_len: n, eof: false }
+        },
+        .Data => {
+            if req.data_closed {
+                fail .StreamAlreadyClosed { request_id: rid, record_type: RecordType.Data.to_u8() }
+            }
+            let n: u64 = rec.content.len()
+            if n == 0u64 {
+                req.data_closed = true
+                return .DataChunk { request_id: rid, bytes_len: 0u64, eof: true }
+            }
+            append_stream_bytes(mut req.data, rec.content, max_stream_bytes)?
+            .DataChunk { request_id: rid, bytes_len: n, eof: false }
+        },
+        .GetValues | .GetValuesResult | .UnknownType => {
+            fail .InvalidManagementRequestId {
+                record_type: rec.header.record_type.to_u8(),
+                request_id: rid,
+            }
+        },
+    }
+}
+
+/// Feed a single `RecordView` into `req` with no byte cap.
+pub fn RequestAccumulator.feed(mut req: RequestAccumulator, rec: RecordView) -> FeedEvent fails { FastCgiError } {
+    req.feed_bounded(rec, 0u64)?
+}
+
+// ---------------------------------------------------------------------------
+// Multiplexed Connection Session (`FastCgiSession`)
+// ---------------------------------------------------------------------------
+
+/// High-level event produced for each record fed into `RequestAccumulator` or `FastCgiSession`.
+@derive(Copy, Eq, Show)
+pub enum FeedEvent {
+    BeginRequest { request_id: u16, body: BeginRequestBody }
+    AbortRequest { request_id: u16 }
+    EndRequest { request_id: u16, body: EndRequestBody }
+    ParamsChunk { request_id: u16, bytes_len: u64, eof: bool }
+    StdinChunk { request_id: u16, bytes_len: u64, eof: bool }
+    StdoutChunk { request_id: u16, bytes_len: u64, eof: bool }
+    StderrChunk { request_id: u16, bytes_len: u64, eof: bool }
+    DataChunk { request_id: u16, bytes_len: u64, eof: bool }
+    GetValues { query_count: u64 }
+    GetValuesResult { pair_count: u64 }
+    UnknownType { unknown_type: u8 }
+}
+
+/// Multiplexed FastCGI 1.0 connection state reassembling interleaved `request_id` streams
+/// and validating management records (`GetValues`, `GetValuesResult`, `UnknownType`).
+/// Uses a sorted `request_id` table (O(log N) binary search, deterministic, immune to HashDoS).
+pub struct FastCgiSession {
+    /// Active/retained requests sorted ascending by `request_id`.
+    priv requests: Vec<RequestAccumulator>
+    pub capabilities: ManagementCapabilities
+    /// Optional cap on simultaneously tracked requests (`0` = unbounded).
+    pub max_active_requests: u64
+    /// Optional per-stream byte cap (`0` = unbounded).
+    pub max_stream_bytes: u64
+    /// Most recent `FCGI_GET_VALUES` query names received.
+    pub last_get_values: Vec<Param>
+    /// Most recent `FCGI_GET_VALUES_RESULT` pairs received.
+    pub last_get_values_result: Vec<Param>
+    /// Most recent `FCGI_UNKNOWN_TYPE` record type reported.
+    pub last_unknown_type: Option<u8>
+}
+
+/// Create a new `FastCgiSession` with default capabilities and unbounded limits.
+pub fn FastCgiSession.new() -> FastCgiSession {
+    FastCgiSession {
+        requests: [],
+        capabilities: ManagementCapabilities.default(),
+        max_active_requests: 0u64,
+        max_stream_bytes: 0u64,
+        last_get_values: [],
+        last_get_values_result: [],
+        last_unknown_type: .None,
+    }
+}
+
+/// Create a `FastCgiSession` with explicit capabilities and DoS bounds.
+pub fn FastCgiSession.with_limits(
+    capabilities: ManagementCapabilities,
+    max_active_requests: u64,
+    max_stream_bytes: u64,
+) -> FastCgiSession {
+    FastCgiSession {
+        requests: [],
+        capabilities,
+        max_active_requests,
+        max_stream_bytes,
+        last_get_values: [],
+        last_get_values_result: [],
+        last_unknown_type: .None,
+    }
+}
+
+/// Number of currently tracked requests in this session.
+@inline(always)
+pub fn FastCgiSession.active_count(s: FastCgiSession) -> u64 {
+    s.requests.len()
+}
+
+/// Binary search for `request_id` in sorted `s.requests`.
+/// Returns `(found, index)` where `index` is the matching slot or insertion position.
+priv fn FastCgiSession.find_slot(s: FastCgiSession, request_id: u16) -> (bool, u64) {
+    let lo: u64 = 0u64
+    let hi: u64 = s.requests.len()
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        let cur: u16 = s.requests[mid].request_id
+        if cur == request_id {
+            return (true, mid)
+        }
+        if cur < request_id {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    (false, lo)
+}
+
+/// Insert `req` at `idx` in `s.requests`, preserving sorted `request_id` order.
+priv fn insert_sorted_request(mut list: Vec<RequestAccumulator>, idx: u64, move req: RequestAccumulator) {
+    let n: u64 = list.len()
+    list.push(move req)
+    let i: u64 = n
+    while i > idx {
+        list.swap(i, i - 1u64)
+        i -= 1u64
+    }
+}
+
+/// Remove and return the request at `idx` from `s.requests`, preserving sorted order.
+priv fn remove_sorted_request(mut list: Vec<RequestAccumulator>, idx: u64) -> Option<RequestAccumulator> {
+    let n: u64 = list.len()
+    if idx >= n {
+        return .None
+    }
+    let i: u64 = idx
+    while i + 1u64 < n {
+        list.swap(i, i + 1u64)
+        i += 1u64
+    }
+    let item: RequestAccumulator = list.pop() catch { NotFound { .. } => return .None }
+    .Some(item)
+}
+
+/// Borrow a view of the tracked `RequestAccumulator` for `request_id`, if present.
+pub fn FastCgiSession.get_request(s: FastCgiSession, request_id: u16) -> Option<view RequestAccumulator> {
+    let (found, idx): (bool, u64) = s.find_slot(request_id)
+    if !found {
+        return .None
+    }
+    s.requests.get_view(idx)
+}
+
+/// Remove and return the `RequestAccumulator` for `request_id`, freeing its slot for ID reuse.
+pub fn FastCgiSession.take_request(mut s: FastCgiSession, request_id: u16) -> Option<RequestAccumulator> {
+    let (found, idx): (bool, u64) = s.find_slot(request_id)
+    if !found {
+        return .None
+    }
+    remove_sorted_request(mut s.requests, idx)
+}
+
+/// Feed a single `RecordView` into the multiplexed session.
+pub fn FastCgiSession.feed_record(mut s: FastCgiSession, rec: RecordView) -> FeedEvent fails { FastCgiError } {
+    rec.header.validate_request_id()?
+    let rid: u16 = rec.header.request_id
+    match rec.header.record_type {
+        .GetValues => {
+            let pairs: Vec<Param> = decode_params(rec.content)?
+            let cnt: u64 = pairs.len()
+            s.last_get_values = pairs
+            .GetValues { query_count: cnt }
+        },
+        .GetValuesResult => {
+            let pairs: Vec<Param> = decode_params(rec.content)?
+            let cnt: u64 = pairs.len()
+            s.last_get_values_result = pairs
+            .GetValuesResult { pair_count: cnt }
+        },
+        .UnknownType => {
+            let body: UnknownTypeBody = UnknownTypeBody.parse(rec.content)?
+            s.last_unknown_type = .Some(body.unknown_type)
+            .UnknownType { unknown_type: body.unknown_type }
+        },
+        .BeginRequest => {
+            let body: BeginRequestBody = BeginRequestBody.parse(rec.content)?
+            let (found, idx): (bool, u64) = s.find_slot(rid)
+            if found {
+                fail .DuplicateRequestId { request_id: rid }
+            }
+            if s.max_active_requests > 0u64 && s.requests.len() >= s.max_active_requests {
+                fail .LimitExceeded { limit: s.max_active_requests, actual: s.requests.len() + 1u64 }
+            }
+            let acc: RequestAccumulator = RequestAccumulator.new(rid, body)
+            insert_sorted_request(mut s.requests, idx, move acc)
+            .BeginRequest { request_id: rid, body }
+        },
+        _ => {
+            let (found, idx): (bool, u64) = s.find_slot(rid)
+            if !found {
+                fail .UnknownRequestId { request_id: rid }
+            }
+            let cap_bytes: u64 = s.max_stream_bytes
+            s.requests[idx].feed_bounded(rec, cap_bytes)?
+        },
+    }
+}
+
+/// Feed an entire concatenated FastCGI wire stream into `s`, returning all events in order.
+pub fn FastCgiSession.feed_stream(mut s: FastCgiSession, stream: [u8]) -> Vec<FeedEvent> fails { FastCgiError } {
+    let it: RecordIter = RecordIter.new(stream)
+    let events: Vec<FeedEvent> = []
+    loop {
+        let .Some(rec) = it.next()? else { return events }
+        let ev: FeedEvent = s.feed_record(rec)?
+        events.push(ev)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1..=65535 Request ID Bitmap Allocator (reserving `0 = FCGI_NULL_REQUEST_ID`)
+// ---------------------------------------------------------------------------
+
+/// Bitmap allocator for FastCGI application `request_id`s (`1..=65535`; `0` permanently reserved).
+pub struct RequestIdAllocator {
+    priv words: Vec<u64>
+    priv active: u64
+}
+
+/// Create a fresh `RequestIdAllocator` with ID `0` reserved and `1..=65535` free.
+pub fn RequestIdAllocator.new() -> RequestIdAllocator {
+    let words: Vec<u64> = Vec.filled(1024u64, 0u64)
+    words[0u64] = 1u64
+    RequestIdAllocator { words, active: 0u64 }
+}
+
+/// Number of currently allocated application request IDs (`0..=65535`).
+@inline(always)
+pub fn RequestIdAllocator.active_count(a: RequestIdAllocator) -> u64 {
+    a.active
+}
+
+/// Return `true` if `id` is currently allocated (or `0`, which is permanently reserved).
+@inline(always)
+pub fn RequestIdAllocator.is_used(a: RequestIdAllocator, id: u16) -> bool {
+    let w: u64 = (id >> 6u16).to_u64()
+    let bit: u64 = (id & 63u16).to_u64()
+    (a.words[w] & (1u64 << bit)) != 0u64
+}
+
+/// Allocate the lowest available application `request_id` in `1..=65535`, or `.None` if exhausted.
+pub fn RequestIdAllocator.allocate(mut a: RequestIdAllocator) -> Option<u16> {
+    let i: u64 = 0u64
+    while i < 1024u64 {
+        let word: u64 = a.words[i]
+        if word != std.u64.MAX {
+            let bit: u64 = 0u64
+            while bit < 64u64 {
+                let mask: u64 = 1u64 << bit
+                if (word & mask) == 0u64 {
+                    a.words[i] = word | mask
+                    a.active += 1u64
+                    return .Some((i * 64u64 + bit).to_u16())
+                }
+                bit += 1u64
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Mark a specific non-zero `request_id` as in use; returns `false` if already used or `0`.
+pub fn RequestIdAllocator.mark_used(mut a: RequestIdAllocator, id: u16) -> bool {
+    if id == FCGI_NULL_REQUEST_ID {
+        return false
+    }
+    let w: u64 = (id >> 6u16).to_u64()
+    let mask: u64 = 1u64 << (id & 63u16).to_u64()
+    if (a.words[w] & mask) != 0u64 {
+        return false
+    }
+    a.words[w] = a.words[w] | mask
+    a.active += 1u64
+    true
+}
+
+/// Release a previously allocated non-zero `request_id`; returns `false` if `0` or not currently allocated.
+pub fn RequestIdAllocator.release(mut a: RequestIdAllocator, id: u16) -> bool {
+    if id == FCGI_NULL_REQUEST_ID {
+        return false
+    }
+    let w: u64 = (id >> 6u16).to_u64()
+    let mask: u64 = 1u64 << (id & 63u16).to_u64()
+    if (a.words[w] & mask) == 0u64 {
+        return false
+    }
+    a.words[w] = a.words[w] & (~mask)
+    a.active -= 1u64
+    true
+}

@@ -1,0 +1,365 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs, `std.Tape` property round-trip tests,
+/// and zero-trap fuzzing suites for `fastcgi_wire`.
+namespace fastcgi_wire
+
+// ---------------------------------------------------------------------------
+// 1. `@budget(max_heap_allocs: 0)` Zero-Allocation Proofs
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn walk_params_zero_alloc(raw: [u8]) -> u64 fails { FastCgiError } {
+    let it: ParamIter = ParamIter.new(raw)
+    let acc: u64 = 0xcbf2_9ce4_8422_2325u64
+    loop {
+        let .Some(p) = it.next()? else { break }
+        acc = (acc ^ p.name.len()) * 0x0100_0000_01b3u64
+        acc = (acc ^ p.value.len()) * 0x0100_0000_01b3u64
+        if p.name.len() > 0u64 {
+            acc = (acc ^ p.name[0u64].to_u64()) * 0x0100_0000_01b3u64
+        }
+        if p.value.len() > 0u64 {
+            acc = (acc ^ p.value[0u64].to_u64()) * 0x0100_0000_01b3u64
+        }
+    }
+    acc
+}
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_walk_full_stream(stream: [u8]) -> (u64, u64) fails { FastCgiError } {
+    let it: RecordIter = RecordIter.strict(stream)
+    let count: u64 = 0u64
+    let acc: u64 = 0u64
+    loop {
+        let .Some(rec) = it.next()? else { break }
+        acc = acc * 131u64 ^ rec.header.record_type.to_u8().to_u64() ^ rec.header.request_id.to_u64()
+        acc = match rec.header.record_type {
+            .BeginRequest => {
+                let b: BeginRequestBody = rec.as_begin_request()?
+                acc ^ b.role.to_u16().to_u64() ^ (if b.keep_conn() { 1u64 } else { 0u64 })
+            },
+            .AbortRequest => acc ^ 0xA0u64,
+            .EndRequest => {
+                let e: EndRequestBody = rec.as_end_request()?
+                acc ^ e.app_status.to_u64() ^ e.protocol_status.to_u8().to_u64()
+            },
+            .Params | .GetValues | .GetValuesResult => acc ^ walk_params_zero_alloc(rec.content)?,
+            .Stdin | .Stdout | .Stderr | .Data => acc ^ rec.content.len(),
+            .UnknownType => {
+                let u: UnknownTypeBody = rec.as_unknown_type()?
+                acc ^ u.unknown_type.to_u64()
+            },
+        }
+        count += 1u64
+    }
+    (count, acc)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_slice_writer_full_transaction() -> u64 fails { FastCgiError } {
+    let buf: [u8; 1024] = [0u8; 1024]
+    let w: SliceFastCgiWriter = SliceFastCgiWriter.new()
+    w.write_begin_request(mut buf, 1u16, BeginRequestBody.responder(true))?
+
+    let pmark: u64 = w.begin_record(mut buf, .Params, 1u16)?
+    w.write_param_str(mut buf, "REQUEST_METHOD", "POST")?
+    w.write_param_str(mut buf, "SCRIPT_FILENAME", "/var/www/app/index.php")?
+    w.write_param_str(mut buf, "SERVER_NAME", "app.example.test")?
+    w.write_param_str(
+        mut buf,
+        "HTTP_COOKIE",
+        "sid=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; csrf=fedcba9876543210fedcba9876543210; locale=en-US; shard=eu-west-1",
+    )?
+    w.end_record(mut buf, pmark)?
+    w.write_empty_stream(mut buf, .Params, 1u16)?
+
+    let body: [u8; 13] = [123u8, 34u8, 111u8, 107u8, 34u8, 58u8, 116u8, 114u8, 117u8, 101u8, 125u8, 10u8, 0u8]
+    w.write_stream(mut buf, .Stdin, 1u16, body, true)?
+    w.write_end_request(mut buf, 1u16, EndRequestBody.complete(0u32))?
+
+    let written: u64 = w.written_len()
+    let (cnt, _): (u64, u64) = zero_alloc_walk_full_stream(buf[0u64..written])?
+    assert cnt == 6u64
+    written
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_param_lookup(raw: [u8]) -> u64 fails { FastCgiError } {
+    let it: ParamIter = ParamIter.new(raw)
+    let cnt: u64 = it.count_all()?
+    let .Some(v) = it.find_value_str("HTTP_COOKIE")? else { return 0u64 }
+    cnt + v.len()
+}
+
+test "budget_zero_alloc_record_iter_and_param_iter_multi_transaction" {
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_get_values([VAR_MAX_CONNS, VAR_MAX_REQS, VAR_MPXS_CONNS])?
+    w.write_get_values_result([
+        Param.from_str(VAR_MAX_CONNS, "128"),
+        Param.from_str(VAR_MAX_REQS, "1024"),
+        Param.from_str(VAR_MPXS_CONNS, "1"),
+    ])?
+    w.write_unknown_type(42u8)?
+
+    let rid: u16 = 1u16
+    while rid <= 24u16 {
+        w.write_begin_request(rid, BeginRequestBody.responder(true))?
+        let m: u64 = w.begin_record(.Params, rid)
+        w.write_param_str("REQUEST_METHOD", "POST")?
+        w.write_param_str("SCRIPT_FILENAME", "/var/www/app/index.php")?
+        w.write_param_str("SERVER_NAME", "app.example.test")?
+        w.write_param_str(
+            "HTTP_USER_AGENT",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.204 Safari/537.36 EdgeGateway/4.2 FastCGI-Probe/1.0",
+        )?
+        w.end_record(m)?
+        w.write_empty_stream(.Params, rid)?
+        w.write_stdin(rid, std.bytes.of_str("{\"id\":1}").view_of(), true)?
+        w.write_stdout(rid, std.bytes.of_str("Status: 200 OK\r\n\r\nok").view_of(), true)?
+        w.write_stderr(rid, std.bytes.of_str("diag").view_of(), true)?
+        w.write_end_request(rid, EndRequestBody.complete(0u32))?
+        rid += 1u16
+    }
+
+    let stream: Vec<u8> = FastCgiWriter.into_vec(move w)
+    let (cnt, acc): (u64, u64) = zero_alloc_walk_full_stream(stream.view_of())?
+    // 3 mgmt + 24 * 10 application records = 243 records walked with 0 heap allocations!
+    assert cnt == 243u64
+    assert acc != 0u64
+}
+
+test "budget_zero_alloc_slice_writer_and_param_lookup" {
+    let written: u64 = zero_alloc_slice_writer_full_transaction()?
+    assert written > 250u64
+    assert (written & 7u64) == 0u64
+
+    let cookie: str = "sid=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; csrf=fedcba9876543210fedcba9876543210; locale=en-US; shard=eu-west-1"
+    let pbuf: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_param_str_into(mut pbuf, "REQUEST_METHOD", "GET")?
+    encode_param_str_into(mut pbuf, "HTTP_COOKIE", cookie)?
+    encode_param_str_into(mut pbuf, "SERVER_PROTOCOL", "HTTP/2.0")?
+    let sum: u64 = zero_alloc_param_lookup(pbuf.view_of())?
+    assert cookie.len() == 138u64
+    assert sum == 3u64 + cookie.len()
+}
+
+// ---------------------------------------------------------------------------
+// 2. `std.Tape` Property Round-Trip Tests
+// ---------------------------------------------------------------------------
+
+priv fn tape_bytes(mut t: std.Tape, max_len: u64) -> Vec<u8> {
+    let len: u64 = t.pick(max_len + 1u64)
+    let out: Vec<u8> = Vec.with_capacity(len)
+    let i: u64 = 0u64
+    while i < len {
+        out.push(t.pick(256u64).to_u8())
+        i += 1u64
+    }
+    out
+}
+
+test "property_record_header_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let rt_raw: u8 = (1u64 + t.pick(11u64)).to_u8()
+    let rt: RecordType = RecordType.from_u8(rt_raw)?
+    let rid: u16 = if rt.is_management() { 0u16 } else { (1u64 + t.pick(65535u64)).to_u16() }
+    let clen: u16 = t.pick(65536u64).to_u16()
+    let plen: u8 = t.pick(256u64).to_u8()
+
+    let h: RecordHeader = RecordHeader.new(rt, rid, clen, plen)
+    let arr: [u8; 8] = h.to_array()
+    let parsed: RecordHeader = RecordHeader.parse_strict(arr)?
+    assert parsed == h
+    assert parsed.wire_len() == 8u64 + clen.to_u64() + plen.to_u64()
+}
+
+test "property_discrete_bodies_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let role: Role = Role.from_u16((1u64 + t.pick(3u64)).to_u16())?
+    let kc: bool = t.pick(2u64) == 1u64
+    let beg: BeginRequestBody = BeginRequestBody.new(role, kc)
+    assert BeginRequestBody.parse(beg.to_array())? == beg
+
+    let app_hi: u32 = t.pick(65536u64).to_u32()
+    let app_lo: u32 = t.pick(65536u64).to_u32()
+    let app_status: u32 = (app_hi << 16u32) | app_lo
+    let pst: ProtocolStatus = ProtocolStatus.from_u8(t.pick(4u64).to_u8())?
+    let endb: EndRequestBody = EndRequestBody.new(app_status, pst)
+    assert EndRequestBody.parse(endb.to_array())? == endb
+
+    let unk: UnknownTypeBody = UnknownTypeBody.new(t.pick(256u64).to_u8())
+    assert UnknownTypeBody.parse(unk.to_array())? == unk
+}
+
+test "property_name_value_pairs_1b_and_4b_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let count: u64 = 1u64 + t.pick(10u64)
+    let pairs: Vec<Param> = []
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < count {
+        // Exercise both short (<128) and long (>=128) lengths
+        let nlen: u64 = if t.pick(4u64) == 0u64 { 128u64 + t.pick(40u64) } else { t.pick(32u64) }
+        let vlen: u64 = if t.pick(3u64) == 0u64 { 128u64 + t.pick(90u64) } else { t.pick(48u64) }
+        let name: Vec<u8> = Vec.filled(nlen, (65u64 + t.pick(26u64)).to_u8())
+        let val: Vec<u8> = Vec.filled(vlen, (97u64 + t.pick(26u64)).to_u8())
+        encode_param_into(mut buf, name.view_of(), val.view_of())?
+        pairs.push(Param { name, value: val })
+        i += 1u64
+    }
+
+    let decoded: Vec<Param> = decode_params(buf.view_of())?
+    assert decoded.len() == pairs.len()
+    let j: u64 = 0u64
+    while j < pairs.len() {
+        assert decoded[j] == pairs[j]
+        j += 1u64
+    }
+}
+
+test "property_slice_vs_growable_stream_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let align8: bool = t.pick(2u64) == 1u64
+    let rid: u16 = (1u64 + t.pick(65535u64)).to_u16()
+    let payload: Vec<u8> = tape_bytes(mut t, 256u64)
+    let emit_eof: bool = t.pick(2u64) == 1u64
+
+    let gw: FastCgiWriter = FastCgiWriter.with_capacity(512u64, align8)
+    gw.write_stream(.Stdin, rid, payload.view_of(), emit_eof)?
+
+    let sbuf: [u8; 512] = [0u8; 512]
+    let sw: SliceFastCgiWriter = SliceFastCgiWriter.with_align8(align8)
+    sw.write_stream(mut sbuf, .Stdin, rid, payload.view_of(), emit_eof)?
+
+    assert sw.written_len() == gw.len()
+    assert std.bytes.eq(sbuf[0u64..sw.written_len()], gw.view_of())
+
+    let it: RecordIter = RecordIter.strict(gw.view_of())
+    let rebuilt: Vec<u8> = []
+    loop {
+        let .Some(rec) = it.next()? else { break }
+        assert rec.header.request_id == rid
+        let k: u64 = 0u64
+        while k < rec.content.len() {
+            rebuilt.push(rec.content[k])
+            k += 1u64
+        }
+    }
+    assert std.bytes.eq(rebuilt.view_of(), payload.view_of())
+}
+
+test "property_fragmented_params_session_reassembly" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let rid: u16 = (1u64 + t.pick(65535u64)).to_u16()
+    let pcount: u64 = 1u64 + t.pick(8u64)
+    let raw_params: std.bytes.Bytes = std.bytes.Bytes.new()
+    let expected: Vec<Param> = []
+    let i: u64 = 0u64
+    while i < pcount {
+        let k: Vec<u8> = tape_bytes(mut t, 24u64)
+        let v: Vec<u8> = tape_bytes(mut t, 140u64)
+        encode_param_into(mut raw_params, k.view_of(), v.view_of())?
+        expected.push(Param { name: k, value: v })
+        i += 1u64
+    }
+
+    // Fragment raw_params at arbitrary random cut points across multiple FCGI_PARAMS records
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_begin_request(rid, BeginRequestBody.responder(true))?
+    let src: [u8] = raw_params.view_of()
+    let pos: u64 = 0u64
+    while pos < src.len() {
+        let step: u64 = 1u64 + t.pick(32u64)
+        let end: u64 = if pos + step < src.len() { pos + step } else { src.len() }
+        w.write_record(.Params, rid, src[pos..end])?
+        pos = end
+    }
+    w.write_empty_stream(.Params, rid)?
+
+    let sess: FastCgiSession = FastCgiSession.new()
+    let _ = sess.feed_stream(w.view_of())?
+    let .Some(req) = sess.take_request(rid) else { assert false }
+    let decoded: Vec<Param> = req.decoded_params()?
+    assert decoded == expected
+}
+
+// ---------------------------------------------------------------------------
+// 3. Zero-Trap Fuzzing Suites (Arbitrary & Mutated Byte Inputs)
+// ---------------------------------------------------------------------------
+
+test "fuzz_record_iter_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw: Vec<u8> = tape_bytes(mut t, 256u64)
+    let it: RecordIter = RecordIter.new(raw.view_of())
+    let steps: u64 = 0u64
+    while steps < 64u64 {
+        let r: Result<Option<RecordView>, FastCgiError> = try it.next()
+        match r {
+            .Ok(.Some(rec)) => {
+                assert rec.wire_len() >= FCGI_HEADER_LEN
+                let _ = rec.is_empty_terminator()
+            },
+            _ => break,
+        }
+        steps += 1u64
+    }
+    let sit: RecordIter = RecordIter.strict(raw.view_of())
+    let ssteps: u64 = 0u64
+    while ssteps < 64u64 {
+        let sr: Result<Option<RecordView>, FastCgiError> = try sit.next()
+        match sr {
+            .Ok(.Some(_)) => {},
+            _ => break,
+        }
+        ssteps += 1u64
+    }
+    assert steps <= 64u64 && ssteps <= 64u64
+}
+
+test "fuzz_param_iter_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw: Vec<u8> = tape_bytes(mut t, 192u64)
+    let it: ParamIter = ParamIter.new(raw.view_of())
+    let _ = try it.count_all()
+    let it2: ParamIter = ParamIter.new(raw.view_of())
+    let _ = try it2.find_value_str("REQUEST_METHOD")
+    let _ = try decode_params(raw.view_of())
+    assert raw.len() <= 192u64
+}
+
+test "fuzz_session_feed_stream_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw: Vec<u8> = tape_bytes(mut t, 256u64)
+    let sess: FastCgiSession = FastCgiSession.with_limits(ManagementCapabilities.default(), 16u64, 4096u64)
+    let _ = try sess.feed_stream(raw.view_of())
+    assert sess.active_count() <= 16u64
+}
+
+test "fuzz_discrete_bodies_and_mutated_stream_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw: Vec<u8> = tape_bytes(mut t, 16u64)
+    let _ = try BeginRequestBody.parse(raw.view_of())
+    let _ = try EndRequestBody.parse(raw.view_of())
+    let _ = try UnknownTypeBody.parse(raw.view_of())
+    let _ = try RecordView.parse_strict(raw.view_of())
+
+    // Mutate a valid FastCGI transaction stream and ensure zero traps
+    let w: FastCgiWriter = FastCgiWriter.new()
+    w.write_begin_request(1u16, BeginRequestBody.responder(true))?
+    w.write_params(1u16, [Param.from_str("REQUEST_METHOD", "GET")], true)?
+    w.write_stdin(1u16, [], true)?
+    w.write_end_request(1u16, EndRequestBody.complete(0u32))?
+    let mut_buf: std.bytes.Bytes = FastCgiWriter.into_bytes(move w)
+    let flips: u64 = 1u64 + t.pick(4u64)
+    let f: u64 = 0u64
+    while f < flips {
+        let idx: u64 = t.pick(mut_buf.len())
+        mut_buf.set(idx, t.pick(256u64).to_u8())
+        f += 1u64
+    }
+    let cut: u64 = t.pick(mut_buf.len() + 1u64)
+    let sliced: [u8] = mut_buf.view_of()[0u64..cut]
+    let sess: FastCgiSession = FastCgiSession.with_limits(ManagementCapabilities.default(), 16u64, 4096u64)
+    let _ = try sess.feed_stream(sliced)
+    assert cut <= mut_buf.len()
+}

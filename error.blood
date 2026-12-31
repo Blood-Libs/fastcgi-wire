@@ -1,0 +1,45 @@
+/// Error types for FastCGI 1.0 binary wire decoding, encoding, and session multiplexing.
+namespace fastcgi_wire
+
+/// Wire protocol, framing, Name-Value encoding, multiplexing, and buffer errors.
+@derive(Copy, Eq, Show)
+pub enum FastCgiError {
+    /// Input ended before the required number of bytes were available.
+    Truncated { needed: u64, available: u64 }
+    /// Record header version byte is not `FCGI_VERSION_1` (`1`).
+    InvalidVersion { version: u8 }
+    /// Record header type byte is outside the FastCGI 1.0 range (`1..=11`).
+    UnknownRecordType { raw: u8 }
+    /// `BeginRequestBody` role field is outside `1..=3` (`Responder`, `Authorizer`, `Filter`).
+    InvalidRole { raw: u16 }
+    /// `EndRequestBody` protocol status byte is outside `0..=3`.
+    InvalidProtocolStatus { raw: u8 }
+    /// Fixed-length discrete record body does not match its specification size (8 bytes).
+    InvalidBodyLength { record_type: u8, expected: u64, actual: u64 }
+    /// Management record (`GET_VALUES`, `GET_VALUES_RESULT`, `UNKNOWN_TYPE`) had non-zero `request_id`.
+    InvalidManagementRequestId { record_type: u8, request_id: u16 }
+    /// Application record had `request_id == 0` (`FCGI_NULL_REQUEST_ID`).
+    InvalidApplicationRequestId { record_type: u8, request_id: u16 }
+    /// Truncated Name-Value length header or payload inside a `PARAMS`/`GET_VALUES` buffer.
+    TruncatedParam { offset: u64, needed: u64, available: u64 }
+    /// Name or value byte length exceeds the 31-bit FastCGI Name-Value limit (`0x7FFF_FFFF`).
+    ParamLengthOverflow { length: u64 }
+    /// Single record content exceeds the 16-bit FastCGI `contentLength` limit (`65,535`).
+    ContentTooLarge { length: u64 }
+    /// Destination slice buffer is too small for zero-allocation encoding.
+    BufferTooSmall { needed: u64, available: u64 }
+    /// Unconsumed trailing bytes remained after a single-record parse.
+    TrailingBytes { remaining: u64 }
+    /// A `BEGIN_REQUEST` arrived for an already active `request_id` on the same session.
+    DuplicateRequestId { request_id: u16 }
+    /// An application record arrived for an unknown/unstarted `request_id`.
+    UnknownRequestId { request_id: u16 }
+    /// Data arrived on a stream (`PARAMS`/`STDIN`/`STDOUT`/`STDERR`/`DATA`) already terminated by an empty record.
+    StreamAlreadyClosed { request_id: u16, record_type: u8 }
+    /// A record arrived for a `request_id` that already received `END_REQUEST`.
+    RequestAlreadyEnded { request_id: u16 }
+    /// A configured session safety bound (active requests or stream byte limit) was exceeded.
+    LimitExceeded { limit: u64, actual: u64 }
+    /// Name or value bytes were not valid UTF-8 when decoded as `str`.
+    InvalidUtf8
+}

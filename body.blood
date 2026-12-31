@@ -1,0 +1,525 @@
+/// FastCGI 1.0 structured discrete record bodies (`BeginRequestBody`, `EndRequestBody`,
+/// `UnknownTypeBody`) and zero-allocation Name-Value pair codec (`ParamView`, `Param`, `ParamIter`).
+namespace fastcgi_wire
+
+// ---------------------------------------------------------------------------
+// Fixed-Length Structured Record Bodies (§4.2, §5.1, §5.5)
+// ---------------------------------------------------------------------------
+
+/// 8-byte `FCGI_BeginRequestBody` (FastCGI 1.0 §5.1).
+@derive(Copy, Eq, Show)
+pub struct BeginRequestBody {
+    pub role: Role
+    pub flags: u8
+}
+
+/// Construct a `BeginRequestBody` for `role` with `FCGI_KEEP_CONN` set when `keep_conn` is `true`.
+@inline(always)
+pub fn BeginRequestBody.new(role: Role, keep_conn: bool) -> BeginRequestBody {
+    let flags: u8 = if keep_conn { FCGI_KEEP_CONN } else { 0u8 }
+    BeginRequestBody { role, flags }
+}
+
+/// Construct a `BeginRequestBody` for the `Responder` role.
+@inline(always)
+pub fn BeginRequestBody.responder(keep_conn: bool) -> BeginRequestBody {
+    BeginRequestBody.new(.Responder, keep_conn)
+}
+
+/// Construct a `BeginRequestBody` for the `Authorizer` role.
+@inline(always)
+pub fn BeginRequestBody.authorizer(keep_conn: bool) -> BeginRequestBody {
+    BeginRequestBody.new(.Authorizer, keep_conn)
+}
+
+/// Construct a `BeginRequestBody` for the `Filter` role.
+@inline(always)
+pub fn BeginRequestBody.filter(keep_conn: bool) -> BeginRequestBody {
+    BeginRequestBody.new(.Filter, keep_conn)
+}
+
+/// Return `true` if `FCGI_KEEP_CONN` (bit 0) is set.
+@inline(always)
+pub fn BeginRequestBody.keep_conn(body: BeginRequestBody) -> bool {
+    (body.flags & FCGI_KEEP_CONN) != 0u8
+}
+
+/// Parse an 8-byte `BeginRequestBody` (`0` alloc).
+@inline(always)
+pub fn BeginRequestBody.parse(bytes: [u8]) -> BeginRequestBody fails { FastCgiError } {
+    if bytes.len() != FCGI_BEGIN_REQUEST_BODY_LEN {
+        fail .InvalidBodyLength {
+            record_type: RecordType.BeginRequest.to_u8(),
+            expected: FCGI_BEGIN_REQUEST_BODY_LEN,
+            actual: bytes.len(),
+        }
+    }
+    let role_raw: u16 = std.bytes.load_u16_be(bytes, 0u64)
+    let role: Role = Role.from_u16(role_raw)?
+    let flags: u8 = bytes[2u64]
+    BeginRequestBody { role, flags }
+}
+
+/// Encode `BeginRequestBody` into its canonical 8-byte wire array (`0` alloc).
+@inline(always)
+pub fn BeginRequestBody.to_array(body: BeginRequestBody) -> [u8; 8] {
+    let r: u16 = body.role.to_u16()
+    [
+        ((r >> 8u16) & 0xFFu16).to_u8(),
+        (r & 0xFFu16).to_u8(),
+        body.flags,
+        0u8,
+        0u8,
+        0u8,
+        0u8,
+        0u8,
+    ]
+}
+
+/// Encode `BeginRequestBody` into the first 8 bytes of `out` (`0` alloc).
+@inline(always)
+pub fn BeginRequestBody.encode_into(body: BeginRequestBody, mut out: [u8]) fails { FastCgiError } {
+    if out.len() < FCGI_BEGIN_REQUEST_BODY_LEN {
+        fail .BufferTooSmall { needed: FCGI_BEGIN_REQUEST_BODY_LEN, available: out.len() }
+    }
+    let r: u16 = body.role.to_u16()
+    out[0u64] = ((r >> 8u16) & 0xFFu16).to_u8()
+    out[1u64] = (r & 0xFFu16).to_u8()
+    out[2u64] = body.flags
+    out[3u64] = 0u8
+    out[4u64] = 0u8
+    out[5u64] = 0u8
+    out[6u64] = 0u8
+    out[7u64] = 0u8
+}
+
+/// 8-byte `FCGI_EndRequestBody` (FastCGI 1.0 §5.5).
+@derive(Copy, Eq, Show)
+pub struct EndRequestBody {
+    pub app_status: u32
+    pub protocol_status: ProtocolStatus
+}
+
+/// Construct an `EndRequestBody` from `app_status` and `protocol_status`.
+@inline(always)
+pub fn EndRequestBody.new(app_status: u32, protocol_status: ProtocolStatus) -> EndRequestBody {
+    EndRequestBody { app_status, protocol_status }
+}
+
+/// Construct a normal completion `EndRequestBody` (`RequestComplete`) with exit status `app_status`.
+@inline(always)
+pub fn EndRequestBody.complete(app_status: u32) -> EndRequestBody {
+    EndRequestBody { app_status, protocol_status: .RequestComplete }
+}
+
+/// Construct a `CantMpxConn` rejection `EndRequestBody`.
+@inline(always)
+pub fn EndRequestBody.cant_mpx_conn() -> EndRequestBody {
+    EndRequestBody { app_status: 0u32, protocol_status: .CantMpxConn }
+}
+
+/// Construct an `Overloaded` rejection `EndRequestBody`.
+@inline(always)
+pub fn EndRequestBody.overloaded() -> EndRequestBody {
+    EndRequestBody { app_status: 0u32, protocol_status: .Overloaded }
+}
+
+/// Construct an `UnknownRole` rejection `EndRequestBody`.
+@inline(always)
+pub fn EndRequestBody.unknown_role() -> EndRequestBody {
+    EndRequestBody { app_status: 0u32, protocol_status: .UnknownRole }
+}
+
+/// Parse an 8-byte `EndRequestBody` (`0` alloc).
+@inline(always)
+pub fn EndRequestBody.parse(bytes: [u8]) -> EndRequestBody fails { FastCgiError } {
+    if bytes.len() != FCGI_END_REQUEST_BODY_LEN {
+        fail .InvalidBodyLength {
+            record_type: RecordType.EndRequest.to_u8(),
+            expected: FCGI_END_REQUEST_BODY_LEN,
+            actual: bytes.len(),
+        }
+    }
+    let app_status: u32 = std.bytes.load_u32_be(bytes, 0u64)
+    let protocol_status: ProtocolStatus = ProtocolStatus.from_u8(bytes[4u64])?
+    EndRequestBody { app_status, protocol_status }
+}
+
+/// Encode `EndRequestBody` into its canonical 8-byte wire array (`0` alloc).
+@inline(always)
+pub fn EndRequestBody.to_array(body: EndRequestBody) -> [u8; 8] {
+    let s: u32 = body.app_status
+    [
+        ((s >> 24u32) & 0xFFu32).to_u8(),
+        ((s >> 16u32) & 0xFFu32).to_u8(),
+        ((s >> 8u32) & 0xFFu32).to_u8(),
+        (s & 0xFFu32).to_u8(),
+        body.protocol_status.to_u8(),
+        0u8,
+        0u8,
+        0u8,
+    ]
+}
+
+/// Encode `EndRequestBody` into the first 8 bytes of `out` (`0` alloc).
+@inline(always)
+pub fn EndRequestBody.encode_into(body: EndRequestBody, mut out: [u8]) fails { FastCgiError } {
+    if out.len() < FCGI_END_REQUEST_BODY_LEN {
+        fail .BufferTooSmall { needed: FCGI_END_REQUEST_BODY_LEN, available: out.len() }
+    }
+    let s: u32 = body.app_status
+    out[0u64] = ((s >> 24u32) & 0xFFu32).to_u8()
+    out[1u64] = ((s >> 16u32) & 0xFFu32).to_u8()
+    out[2u64] = ((s >> 8u32) & 0xFFu32).to_u8()
+    out[3u64] = (s & 0xFFu32).to_u8()
+    out[4u64] = body.protocol_status.to_u8()
+    out[5u64] = 0u8
+    out[6u64] = 0u8
+    out[7u64] = 0u8
+}
+
+/// 8-byte `FCGI_UnknownTypeBody` (FastCGI 1.0 §4.2).
+@derive(Copy, Eq, Show)
+pub struct UnknownTypeBody {
+    pub unknown_type: u8
+}
+
+/// Construct an `UnknownTypeBody` reporting unrecognized record type `unknown_type`.
+@inline(always)
+pub fn UnknownTypeBody.new(unknown_type: u8) -> UnknownTypeBody {
+    UnknownTypeBody { unknown_type }
+}
+
+/// Parse an 8-byte `UnknownTypeBody` (`0` alloc).
+@inline(always)
+pub fn UnknownTypeBody.parse(bytes: [u8]) -> UnknownTypeBody fails { FastCgiError } {
+    if bytes.len() != FCGI_UNKNOWN_TYPE_BODY_LEN {
+        fail .InvalidBodyLength {
+            record_type: RecordType.UnknownType.to_u8(),
+            expected: FCGI_UNKNOWN_TYPE_BODY_LEN,
+            actual: bytes.len(),
+        }
+    }
+    UnknownTypeBody { unknown_type: bytes[0u64] }
+}
+
+/// Encode `UnknownTypeBody` into its canonical 8-byte wire array (`0` alloc).
+@inline(always)
+pub fn UnknownTypeBody.to_array(body: UnknownTypeBody) -> [u8; 8] {
+    [body.unknown_type, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+}
+
+/// Encode `UnknownTypeBody` into the first 8 bytes of `out` (`0` alloc).
+@inline(always)
+pub fn UnknownTypeBody.encode_into(body: UnknownTypeBody, mut out: [u8]) fails { FastCgiError } {
+    if out.len() < FCGI_UNKNOWN_TYPE_BODY_LEN {
+        fail .BufferTooSmall { needed: FCGI_UNKNOWN_TYPE_BODY_LEN, available: out.len() }
+    }
+    out[0u64] = body.unknown_type
+    out[1u64] = 0u8
+    out[2u64] = 0u8
+    out[3u64] = 0u8
+    out[4u64] = 0u8
+    out[5u64] = 0u8
+    out[6u64] = 0u8
+    out[7u64] = 0u8
+}
+
+// ---------------------------------------------------------------------------
+// Name-Value Variable-Length Codec (§3.4: 1B < 128 / 4B >= 128 masked 0x7FFF_FFFF)
+// ---------------------------------------------------------------------------
+
+/// Wire byte length of an encoded FastCGI Name-Value length prefix (`1` for `< 128`, `4` for `128..=0x7FFF_FFFF`).
+@inline(always)
+pub fn encoded_nv_length_size(len: u64) -> u64 fails { FastCgiError } {
+    if len > FCGI_MAX_NV_LEN.to_u64() {
+        fail .ParamLengthOverflow { length: len }
+    }
+    if len < 128u64 { 1u64 } else { 4u64 }
+}
+
+/// Total wire byte size of a single canonical Name-Value pair with `name_len` and `value_len`.
+@inline(always)
+pub fn encoded_param_len(name_len: u64, value_len: u64) -> u64 fails { FastCgiError } {
+    let nsz: u64 = encoded_nv_length_size(name_len)?
+    let vsz: u64 = encoded_nv_length_size(value_len)?
+    nsz + vsz + name_len + value_len
+}
+
+/// Decode a single FastCGI Name-Value variable-length field starting at `pos` in `bytes` (`0` alloc).
+/// Returns `(decoded_length_31bit, bytes_consumed)` where `bytes_consumed` is `1` or `4`.
+@inline(always)
+pub fn decode_nv_length(bytes: [u8], pos: u64) -> (u32, u64) fails { FastCgiError } {
+    let n: u64 = bytes.len()
+    if pos >= n {
+        fail .TruncatedParam { offset: pos, needed: 1u64, available: 0u64 }
+    }
+    let b0: u8 = bytes[pos]
+    if (b0 & 0x80u8) == 0u8 {
+        return (b0.to_u32(), 1u64)
+    }
+    let avail: u64 = n - pos
+    if avail < 4u64 {
+        fail .TruncatedParam { offset: pos, needed: 4u64, available: avail }
+    }
+    let raw: u32 = std.bytes.load_u32_be(bytes, pos)
+    (raw & FCGI_MAX_NV_LEN, 4u64)
+}
+
+/// Encode a Name-Value length (`0..=0x7FFF_FFFF`) into `out` starting at `pos` (`0` alloc).
+/// Emits 1 byte for `< 128` and 4 big-endian bytes with MSB `0x80` set for `>= 128`.
+/// Returns bytes written (`1` or `4`).
+@inline(always)
+pub fn encode_nv_length_into(len: u64, mut out: [u8], pos: u64) -> u64 fails { FastCgiError } {
+    let need: u64 = encoded_nv_length_size(len)?
+    if pos > out.len() || out.len() - pos < need {
+        let avail: u64 = if pos <= out.len() { out.len() - pos } else { 0u64 }
+        fail .BufferTooSmall { needed: need, available: avail }
+    }
+    if need == 1u64 {
+        out[pos] = len.to_u8()
+        return 1u64
+    }
+    let v: u32 = len.to_u32() | 0x8000_0000u32
+    out[pos] = ((v >> 24u32) & 0xFFu32).to_u8()
+    out[pos + 1u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    out[pos + 2u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    out[pos + 3u64] = (v & 0xFFu32).to_u8()
+    4u64
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation `ParamView`, Owned `Param`, and `ParamIter`
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation borrowed view of a single FastCGI Name-Value pair (§3.4).
+@derive(Copy, Eq)
+pub struct ParamView {
+    pub name: [u8]
+    pub value: [u8]
+}
+
+/// Owned FastCGI Name-Value pair.
+@derive(Eq, Show)
+pub struct Param {
+    pub name: Vec<u8>
+    pub value: Vec<u8>
+}
+
+/// Construct an owned `Param` from raw byte slices.
+pub fn Param.from_bytes(name: [u8], value: [u8]) -> Param {
+    let nv: Vec<u8> = Vec.with_capacity(name.len())
+    let i: u64 = 0u64
+    while i < name.len() {
+        nv.push(name[i])
+        i += 1u64
+    }
+    let vv: Vec<u8> = Vec.with_capacity(value.len())
+    let j: u64 = 0u64
+    while j < value.len() {
+        vv.push(value[j])
+        j += 1u64
+    }
+    Param { name: nv, value: vv }
+}
+
+/// Construct an owned `Param` from UTF-8 strings.
+pub fn Param.from_str(name: str, value: str) -> Param {
+    let nv: Vec<u8> = std.bytes.of_str(name)
+    let vv: Vec<u8> = std.bytes.of_str(value)
+    Param { name: nv, value: vv }
+}
+
+/// Compare a borrowed `[u8]` slice against a `str` byte-for-byte with zero heap allocations.
+@inline(always)
+priv fn slice_eq_str(bytes: [u8], s: str) -> bool {
+    let n: u64 = bytes.len()
+    if n != s.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if bytes[i] != s.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Check exact byte equality of `p.name` against `target` (`0` alloc).
+@inline(always)
+pub fn ParamView.name_eq(p: ParamView, target: [u8]) -> bool {
+    std.bytes.eq(p.name, target)
+}
+
+/// Check exact UTF-8 byte equality of `p.name` against `target` (`0` alloc).
+@inline(always)
+pub fn ParamView.name_eq_str(p: ParamView, target: str) -> bool {
+    slice_eq_str(p.name, target)
+}
+
+/// Check exact byte equality of `p.value` against `target` (`0` alloc).
+@inline(always)
+pub fn ParamView.value_eq(p: ParamView, target: [u8]) -> bool {
+    std.bytes.eq(p.value, target)
+}
+
+/// Check exact UTF-8 byte equality of `p.value` against `target` (`0` alloc).
+@inline(always)
+pub fn ParamView.value_eq_str(p: ParamView, target: str) -> bool {
+    slice_eq_str(p.value, target)
+}
+
+/// Decode `p.name` as an owned UTF-8 `str`, failing with `InvalidUtf8` on invalid bytes.
+pub fn ParamView.name_str(p: ParamView) -> str fails { FastCgiError } {
+    std.bytes.to_str(p.name) catch {
+        std.Malformed { .. } => fail .InvalidUtf8,
+    }
+}
+
+/// Decode `p.value` as an owned UTF-8 `str`, failing with `InvalidUtf8` on invalid bytes.
+pub fn ParamView.value_str(p: ParamView) -> str fails { FastCgiError } {
+    std.bytes.to_str(p.value) catch {
+        std.Malformed { .. } => fail .InvalidUtf8,
+    }
+}
+
+/// Copy this borrowed `ParamView` into an owned `Param`.
+pub fn ParamView.to_owned(p: ParamView) -> Param {
+    Param.from_bytes(p.name, p.value)
+}
+
+/// Zero-allocation streaming iterator over FastCGI Name-Value pairs in a contiguous byte slice.
+@derive(Copy, Eq)
+pub struct ParamIter {
+    priv data: [u8]
+    priv pos: u64
+}
+
+/// Create a zero-allocation `ParamIter` over `data`.
+@inline(always)
+pub fn ParamIter.new(data: [u8]) -> ParamIter {
+    ParamIter { data, pos: 0u64 }
+}
+
+/// Current byte cursor offset within the Name-Value payload slice.
+@inline(always)
+pub fn ParamIter.position(it: ParamIter) -> u64 {
+    it.pos
+}
+
+/// Remaining unconsumed byte count.
+@inline(always)
+pub fn ParamIter.remaining(it: ParamIter) -> u64 {
+    it.data.len() - it.pos
+}
+
+/// Return `true` when all Name-Value bytes have been consumed.
+@inline(always)
+pub fn ParamIter.is_exhausted(it: ParamIter) -> bool {
+    it.pos >= it.data.len()
+}
+
+/// Decode and yield the next `ParamView` (`0` alloc).
+/// Returns `.None` at exact EOF; fails with `TruncatedParam` on truncated length or payload.
+@inline(always)
+pub fn ParamIter.next(mut it: ParamIter) -> Option<ParamView> fails { FastCgiError } {
+    let total: u64 = it.data.len()
+    if it.pos >= total {
+        return .None
+    }
+    let start_offset: u64 = it.pos
+    let (name_len_u32, n_used): (u32, u64) = decode_nv_length(it.data, start_offset)?
+    let val_len_pos: u64 = start_offset + n_used
+    let (val_len_u32, v_used): (u32, u64) = decode_nv_length(it.data, val_len_pos)?
+
+    let data_start: u64 = val_len_pos + v_used
+    let name_len: u64 = name_len_u32.to_u64()
+    let val_len: u64 = val_len_u32.to_u64()
+    // Both lengths are <= 0x7FFF_FFFF so `name_len + val_len <= 0xFFFF_FFFE` (cannot overflow u64).
+    let payload_need: u64 = name_len + val_len
+    let avail: u64 = total - data_start
+    if avail < payload_need {
+        fail .TruncatedParam { offset: start_offset, needed: payload_need, available: avail }
+    }
+    let name_end: u64 = data_start + name_len
+    let val_end: u64 = name_end + val_len
+    it.pos = val_end
+    .Some(ParamView {
+        name: it.data[data_start..name_end],
+        value: it.data[name_end..val_end],
+    })
+}
+
+/// Find the first parameter whose name matches `target` (`0` alloc).
+pub fn ParamIter.find_value(it: ParamIter, target: [u8]) -> Option<[u8]> from { it } fails { FastCgiError } {
+    let total: u64 = it.data.len()
+    let pos: u64 = it.pos
+    while pos < total {
+        let (name_len_u32, n_used): (u32, u64) = decode_nv_length(it.data, pos)?
+        let val_len_pos: u64 = pos + n_used
+        let (val_len_u32, v_used): (u32, u64) = decode_nv_length(it.data, val_len_pos)?
+        let data_start: u64 = val_len_pos + v_used
+        let name_len: u64 = name_len_u32.to_u64()
+        let val_len: u64 = val_len_u32.to_u64()
+        let payload_need: u64 = name_len + val_len
+        let avail: u64 = total - data_start
+        if avail < payload_need {
+            fail .TruncatedParam { offset: pos, needed: payload_need, available: avail }
+        }
+        let name_end: u64 = data_start + name_len
+        let val_end: u64 = name_end + val_len
+        if std.bytes.eq(it.data[data_start..name_end], target) {
+            return .Some(it.data[name_end..val_end])
+        }
+        pos = val_end
+    }
+    .None
+}
+
+/// Find the first parameter whose name matches UTF-8 string `target` (`0` alloc).
+pub fn ParamIter.find_value_str(it: ParamIter, target: str) -> Option<[u8]> from { it } fails { FastCgiError } {
+    let total: u64 = it.data.len()
+    let pos: u64 = it.pos
+    while pos < total {
+        let (name_len_u32, n_used): (u32, u64) = decode_nv_length(it.data, pos)?
+        let val_len_pos: u64 = pos + n_used
+        let (val_len_u32, v_used): (u32, u64) = decode_nv_length(it.data, val_len_pos)?
+        let data_start: u64 = val_len_pos + v_used
+        let name_len: u64 = name_len_u32.to_u64()
+        let val_len: u64 = val_len_u32.to_u64()
+        let payload_need: u64 = name_len + val_len
+        let avail: u64 = total - data_start
+        if avail < payload_need {
+            fail .TruncatedParam { offset: pos, needed: payload_need, available: avail }
+        }
+        let name_end: u64 = data_start + name_len
+        let val_end: u64 = name_end + val_len
+        if slice_eq_str(it.data[data_start..name_end], target) {
+            return .Some(it.data[name_end..val_end])
+        }
+        pos = val_end
+    }
+    .None
+}
+
+/// Validate all Name-Value pairs in `it` and return the total pair count (`0` alloc).
+pub fn ParamIter.count_all(it: ParamIter) -> u64 fails { FastCgiError } {
+    let scan: ParamIter = it
+    let count: u64 = 0u64
+    loop {
+        let .Some(_) = scan.next()? else { return count }
+        count += 1u64
+    }
+}
+
+/// Decode all Name-Value pairs from `bytes` into an owned `Vec<Param>`.
+pub fn decode_params(bytes: [u8]) -> Vec<Param> fails { FastCgiError } {
+    let it: ParamIter = ParamIter.new(bytes)
+    let out: Vec<Param> = []
+    loop {
+        let .Some(p) = it.next()? else { return out }
+        out.push(p.to_owned())
+    }
+}

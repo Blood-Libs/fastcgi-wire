@@ -1,0 +1,662 @@
+/// FastCGI 1.0 Specification constants, enumerations, 8-byte Big-Endian `RecordHeader`,
+/// zero-allocation `RecordView`, owned `Record`, and zero-allocation `RecordIter`.
+namespace fastcgi_wire
+
+// ---------------------------------------------------------------------------
+// FastCGI 1.0 Specification Constants (§3.3, §4.1, §5.1, §8, §9)
+// ---------------------------------------------------------------------------
+
+/// Protocol version defined by FastCGI 1.0 Specification §3.3.
+pub const FCGI_VERSION_1: u8 = 1u8
+
+/// Byte length of every FastCGI record header (`FCGI_HEADER_LEN`).
+pub const FCGI_HEADER_LEN: u64 = 8u64
+
+/// Maximum content payload length of a single FastCGI record (`u16::MAX = 65535`).
+pub const FCGI_MAX_CONTENT_LEN: u64 = 65535u64
+
+/// Maximum padding length of a single FastCGI record (`u8::MAX = 255`).
+pub const FCGI_MAX_PADDING_LEN: u64 = 255u64
+
+/// Request ID reserved for management records (`FCGI_NULL_REQUEST_ID = 0`).
+pub const FCGI_NULL_REQUEST_ID: u16 = 0u16
+
+/// Bitmask flag in `BeginRequestBody.flags` requesting connection keep-alive (§5.1).
+pub const FCGI_KEEP_CONN: u8 = 1u8
+
+/// Maximum representable byte length of a single Name or Value in FastCGI 1.0 §3.4 (`2^31 - 1`).
+pub const FCGI_MAX_NV_LEN: u32 = 0x7FFF_FFFFu32
+
+/// Fixed byte length of `FCGI_BeginRequestBody` (§5.1).
+pub const FCGI_BEGIN_REQUEST_BODY_LEN: u64 = 8u64
+
+/// Fixed byte length of `FCGI_EndRequestBody` (§5.5).
+pub const FCGI_END_REQUEST_BODY_LEN: u64 = 8u64
+
+/// Fixed byte length of `FCGI_UnknownTypeBody` (§4.2).
+pub const FCGI_UNKNOWN_TYPE_BODY_LEN: u64 = 8u64
+
+/// Default listening socket file descriptor constant defined in FastCGI 1.0 §2.2.
+pub const FCGI_LISTENSOCK_FILENO: u8 = 0u8
+
+/// Standard `FCGI_GET_VALUES` capability variable: maximum concurrent transport connections (§4.1).
+pub const VAR_MAX_CONNS: str = "FCGI_MAX_CONNS"
+
+/// Standard `FCGI_GET_VALUES` capability variable: maximum concurrent requests (§4.1).
+pub const VAR_MAX_REQS: str = "FCGI_MAX_REQS"
+
+/// Standard `FCGI_GET_VALUES` capability variable: whether connection multiplexing is supported (`"0"` or `"1"`).
+pub const VAR_MPXS_CONNS: str = "FCGI_MPXS_CONNS"
+
+// ---------------------------------------------------------------------------
+// Core Protocol Enumerations
+// ---------------------------------------------------------------------------
+
+/// All 11 FastCGI 1.0 record types (Specification §8).
+@derive(Copy, Eq, Show)
+pub enum RecordType {
+    /// `1` (`FCGI_BEGIN_REQUEST`): start a new application request (§5.1).
+    BeginRequest
+    /// `2` (`FCGI_ABORT_REQUEST`): abort an in-flight request (§5.4).
+    AbortRequest
+    /// `3` (`FCGI_END_REQUEST`): application completion record (§5.5).
+    EndRequest
+    /// `4` (`FCGI_PARAMS`): name-value parameter stream (§5.2).
+    Params
+    /// `5` (`FCGI_STDIN`): request input byte stream (§5.3).
+    Stdin
+    /// `6` (`FCGI_STDOUT`): response output byte stream (§5.3).
+    Stdout
+    /// `7` (`FCGI_STDERR`): diagnostic error byte stream (§5.3).
+    Stderr
+    /// `8` (`FCGI_DATA`): auxiliary input byte stream for `Filter` role (§5.3).
+    Data
+    /// `9` (`FCGI_GET_VALUES`): management capability query (`request_id == 0`, §4.1).
+    GetValues
+    /// `10` (`FCGI_GET_VALUES_RESULT`): management capability response (`request_id == 0`, §4.1).
+    GetValuesResult
+    /// `11` (`FCGI_UNKNOWN_TYPE`): management unknown-type response (`request_id == 0`, §4.2).
+    UnknownType
+}
+
+/// Parse a raw FastCGI record type byte (`1..=11`); returns `.None` if out of range.
+@inline(always)
+pub fn RecordType.try_from_u8(raw: u8) -> Option<RecordType> {
+    match raw {
+        1u8 => .Some(.BeginRequest),
+        2u8 => .Some(.AbortRequest),
+        3u8 => .Some(.EndRequest),
+        4u8 => .Some(.Params),
+        5u8 => .Some(.Stdin),
+        6u8 => .Some(.Stdout),
+        7u8 => .Some(.Stderr),
+        8u8 => .Some(.Data),
+        9u8 => .Some(.GetValues),
+        10u8 => .Some(.GetValuesResult),
+        11u8 => .Some(.UnknownType),
+        _ => .None,
+    }
+}
+
+/// Parse a raw FastCGI record type byte (`1..=11`), failing with `UnknownRecordType` otherwise.
+@inline(always)
+pub fn RecordType.from_u8(raw: u8) -> RecordType fails { FastCgiError } {
+    let .Some(rt) = RecordType.try_from_u8(raw) else {
+        fail .UnknownRecordType { raw }
+    }
+    rt
+}
+
+/// Convert a `RecordType` to its FastCGI 1.0 wire code (`1..=11`).
+@inline(always)
+pub fn RecordType.to_u8(rt: RecordType) -> u8 {
+    match rt {
+        .BeginRequest => 1u8,
+        .AbortRequest => 2u8,
+        .EndRequest => 3u8,
+        .Params => 4u8,
+        .Stdin => 5u8,
+        .Stdout => 6u8,
+        .Stderr => 7u8,
+        .Data => 8u8,
+        .GetValues => 9u8,
+        .GetValuesResult => 10u8,
+        .UnknownType => 11u8,
+    }
+}
+
+/// Return `true` if `rt` is a management record (`GetValues`, `GetValuesResult`, `UnknownType`).
+@inline(always)
+pub fn RecordType.is_management(rt: RecordType) -> bool {
+    match rt {
+        .GetValues | .GetValuesResult | .UnknownType => true,
+        _ => false,
+    }
+}
+
+/// Return `true` if `rt` is a stream record (`Params`, `Stdin`, `Stdout`, `Stderr`, `Data`).
+@inline(always)
+pub fn RecordType.is_stream(rt: RecordType) -> bool {
+    match rt {
+        .Params | .Stdin | .Stdout | .Stderr | .Data => true,
+        _ => false,
+    }
+}
+
+/// Return `true` if `rt` is a discrete (non-stream) record.
+@inline(always)
+pub fn RecordType.is_discrete(rt: RecordType) -> bool {
+    !rt.is_stream()
+}
+
+/// Return the canonical FastCGI 1.0 specification identifier name for `rt`.
+pub fn RecordType.name(rt: RecordType) -> str {
+    match rt {
+        .BeginRequest => "FCGI_BEGIN_REQUEST",
+        .AbortRequest => "FCGI_ABORT_REQUEST",
+        .EndRequest => "FCGI_END_REQUEST",
+        .Params => "FCGI_PARAMS",
+        .Stdin => "FCGI_STDIN",
+        .Stdout => "FCGI_STDOUT",
+        .Stderr => "FCGI_STDERR",
+        .Data => "FCGI_DATA",
+        .GetValues => "FCGI_GET_VALUES",
+        .GetValuesResult => "FCGI_GET_VALUES_RESULT",
+        .UnknownType => "FCGI_UNKNOWN_TYPE",
+    }
+}
+
+/// FastCGI application role carried in `BeginRequestBody` (Specification §6).
+@derive(Copy, Eq, Show)
+pub enum Role {
+    /// `1` (`FCGI_RESPONDER`): standard HTTP request/response application (§6.2).
+    Responder
+    /// `2` (`FCGI_AUTHORIZER`): access-control authorization check (§6.3).
+    Authorizer
+    /// `3` (`FCGI_FILTER`): filters `FCGI_DATA` file stream alongside `FCGI_STDIN` (§6.4).
+    Filter
+}
+
+/// Parse a raw 16-bit role code (`1..=3`); returns `.None` if unknown.
+@inline(always)
+pub fn Role.try_from_u16(raw: u16) -> Option<Role> {
+    match raw {
+        1u16 => .Some(.Responder),
+        2u16 => .Some(.Authorizer),
+        3u16 => .Some(.Filter),
+        _ => .None,
+    }
+}
+
+/// Parse a raw 16-bit role code (`1..=3`), failing with `InvalidRole` otherwise.
+@inline(always)
+pub fn Role.from_u16(raw: u16) -> Role fails { FastCgiError } {
+    let .Some(r) = Role.try_from_u16(raw) else {
+        fail .InvalidRole { raw }
+    }
+    r
+}
+
+/// Convert a `Role` to its 16-bit wire value (`1..=3`).
+@inline(always)
+pub fn Role.to_u16(role: Role) -> u16 {
+    match role {
+        .Responder => 1u16,
+        .Authorizer => 2u16,
+        .Filter => 3u16,
+    }
+}
+
+/// Return the canonical FastCGI 1.0 specification identifier name for `role`.
+pub fn Role.name(role: Role) -> str {
+    match role {
+        .Responder => "FCGI_RESPONDER",
+        .Authorizer => "FCGI_AUTHORIZER",
+        .Filter => "FCGI_FILTER",
+    }
+}
+
+/// Protocol-level completion status carried in `EndRequestBody` (Specification §5.5).
+@derive(Copy, Eq, Show)
+pub enum ProtocolStatus {
+    /// `0` (`FCGI_REQUEST_COMPLETE`): normal end of request.
+    RequestComplete
+    /// `1` (`FCGI_CANT_MPX_CONN`): rejecting concurrent request on a single connection.
+    CantMpxConn
+    /// `2` (`FCGI_OVERLOADED`): rejecting request because application is overloaded.
+    Overloaded
+    /// `3` (`FCGI_UNKNOWN_ROLE`): rejecting request due to unsupported role.
+    UnknownRole
+}
+
+/// Parse a raw protocol status byte (`0..=3`); returns `.None` if out of range.
+@inline(always)
+pub fn ProtocolStatus.try_from_u8(raw: u8) -> Option<ProtocolStatus> {
+    match raw {
+        0u8 => .Some(.RequestComplete),
+        1u8 => .Some(.CantMpxConn),
+        2u8 => .Some(.Overloaded),
+        3u8 => .Some(.UnknownRole),
+        _ => .None,
+    }
+}
+
+/// Parse a raw protocol status byte (`0..=3`), failing with `InvalidProtocolStatus` otherwise.
+@inline(always)
+pub fn ProtocolStatus.from_u8(raw: u8) -> ProtocolStatus fails { FastCgiError } {
+    let .Some(st) = ProtocolStatus.try_from_u8(raw) else {
+        fail .InvalidProtocolStatus { raw }
+    }
+    st
+}
+
+/// Convert a `ProtocolStatus` to its wire byte (`0..=3`).
+@inline(always)
+pub fn ProtocolStatus.to_u8(status: ProtocolStatus) -> u8 {
+    match status {
+        .RequestComplete => 0u8,
+        .CantMpxConn => 1u8,
+        .Overloaded => 2u8,
+        .UnknownRole => 3u8,
+    }
+}
+
+/// Return the canonical FastCGI 1.0 specification identifier name for `status`.
+pub fn ProtocolStatus.name(status: ProtocolStatus) -> str {
+    match status {
+        .RequestComplete => "FCGI_REQUEST_COMPLETE",
+        .CantMpxConn => "FCGI_CANT_MPX_CONN",
+        .Overloaded => "FCGI_OVERLOADED",
+        .UnknownRole => "FCGI_UNKNOWN_ROLE",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8-Byte Alignment Helper
+// ---------------------------------------------------------------------------
+
+/// Compute the FastCGI 1.0 §3.3 recommended 8-byte alignment padding (`0..=7`) for `content_len`.
+@inline(always)
+pub fn padding_for_align8(content_len: u64) -> u8 {
+    ((8u64 - (content_len & 7u64)) & 7u64).to_u8()
+}
+
+// ---------------------------------------------------------------------------
+// 8-Byte Big-Endian `RecordHeader` (§3.3)
+// ---------------------------------------------------------------------------
+
+/// Decoded 8-byte Big-Endian FastCGI 1.0 record header.
+@derive(Copy, Eq, Show)
+pub struct RecordHeader {
+    pub version: u8
+    pub record_type: RecordType
+    pub request_id: u16
+    pub content_length: u16
+    pub padding_length: u8
+    pub reserved: u8
+}
+
+/// Construct a `RecordHeader` with `version = FCGI_VERSION_1` and `reserved = 0`.
+@inline(always)
+pub fn RecordHeader.new(
+    record_type: RecordType,
+    request_id: u16,
+    content_length: u16,
+    padding_length: u8,
+) -> RecordHeader {
+    RecordHeader {
+        version: FCGI_VERSION_1,
+        record_type,
+        request_id,
+        content_length,
+        padding_length,
+        reserved: 0u8,
+    }
+}
+
+/// Construct a management `RecordHeader` (`request_id = 0`).
+@inline(always)
+pub fn RecordHeader.management(
+    record_type: RecordType,
+    content_length: u16,
+    padding_length: u8,
+) -> RecordHeader {
+    RecordHeader.new(record_type, FCGI_NULL_REQUEST_ID, content_length, padding_length)
+}
+
+/// Parse an 8-byte Big-Endian FastCGI record header from the start of `bytes` (`0` alloc).
+@inline(always)
+pub fn RecordHeader.parse(bytes: [u8]) -> RecordHeader fails { FastCgiError } {
+    if bytes.len() < FCGI_HEADER_LEN {
+        fail .Truncated { needed: FCGI_HEADER_LEN, available: bytes.len() }
+    }
+    let version: u8 = bytes[0u64]
+    if version != FCGI_VERSION_1 {
+        fail .InvalidVersion { version }
+    }
+    let record_type: RecordType = RecordType.from_u8(bytes[1u64])?
+    let request_id: u16 = std.bytes.load_u16_be(bytes, 2u64)
+    let content_length: u16 = std.bytes.load_u16_be(bytes, 4u64)
+    let padding_length: u8 = bytes[6u64]
+    let reserved: u8 = bytes[7u64]
+    RecordHeader {
+        version,
+        record_type,
+        request_id,
+        content_length,
+        padding_length,
+        reserved,
+    }
+}
+
+/// Parse and strictly validate an 8-byte FastCGI record header, enforcing `request_id == 0`
+/// for management records and `request_id != 0` for application records (§3.3).
+pub fn RecordHeader.parse_strict(bytes: [u8]) -> RecordHeader fails { FastCgiError } {
+    let h: RecordHeader = RecordHeader.parse(bytes)?
+    h.validate_request_id()?
+    h
+}
+
+/// Validate that `request_id` matches management (`== 0`) vs application (`!= 0`) rules.
+@inline(always)
+pub fn RecordHeader.validate_request_id(h: RecordHeader) fails { FastCgiError } {
+    if h.record_type.is_management() {
+        if h.request_id != FCGI_NULL_REQUEST_ID {
+            fail .InvalidManagementRequestId {
+                record_type: h.record_type.to_u8(),
+                request_id: h.request_id,
+            }
+        }
+    } else if h.request_id == FCGI_NULL_REQUEST_ID {
+        fail .InvalidApplicationRequestId {
+            record_type: h.record_type.to_u8(),
+            request_id: h.request_id,
+        }
+    }
+}
+
+/// Total wire length in bytes of this record: `8 + content_length + padding_length`.
+@inline(always)
+pub fn RecordHeader.wire_len(h: RecordHeader) -> u64 {
+    FCGI_HEADER_LEN + h.content_length.to_u64() + h.padding_length.to_u64()
+}
+
+/// Payload plus padding length (`content_length + padding_length`).
+@inline(always)
+pub fn RecordHeader.body_and_padding_len(h: RecordHeader) -> u64 {
+    h.content_length.to_u64() + h.padding_length.to_u64()
+}
+
+/// Return `true` if this header describes a management record (`request_id == 0` or management type).
+@inline(always)
+pub fn RecordHeader.is_management(h: RecordHeader) -> bool {
+    h.record_type.is_management()
+}
+
+/// Return `true` if this header is an empty stream terminator (`content_length == 0` on a stream type).
+@inline(always)
+pub fn RecordHeader.is_empty_terminator(h: RecordHeader) -> bool {
+    h.record_type.is_stream() && h.content_length == 0u16
+}
+
+/// Serialize `h` into an 8-byte fixed array (`0` alloc).
+@inline(always)
+pub fn RecordHeader.to_array(h: RecordHeader) -> [u8; 8] {
+    [
+        h.version,
+        h.record_type.to_u8(),
+        ((h.request_id >> 8u16) & 0xFFu16).to_u8(),
+        (h.request_id & 0xFFu16).to_u8(),
+        ((h.content_length >> 8u16) & 0xFFu16).to_u8(),
+        (h.content_length & 0xFFu16).to_u8(),
+        h.padding_length,
+        h.reserved,
+    ]
+}
+
+/// Encode `h` into the first 8 bytes of `out` (`0` alloc).
+@inline(always)
+pub fn RecordHeader.encode_into(h: RecordHeader, mut out: [u8]) fails { FastCgiError } {
+    if out.len() < FCGI_HEADER_LEN {
+        fail .BufferTooSmall { needed: FCGI_HEADER_LEN, available: out.len() }
+    }
+    out[0u64] = h.version
+    out[1u64] = h.record_type.to_u8()
+    out[2u64] = ((h.request_id >> 8u16) & 0xFFu16).to_u8()
+    out[3u64] = (h.request_id & 0xFFu16).to_u8()
+    out[4u64] = ((h.content_length >> 8u16) & 0xFFu16).to_u8()
+    out[5u64] = (h.content_length & 0xFFu16).to_u8()
+    out[6u64] = h.padding_length
+    out[7u64] = h.reserved
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation `RecordView` & Owned `Record`
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation borrowed view of a single FastCGI 1.0 record frame.
+@derive(Copy, Eq)
+pub struct RecordView {
+    pub header: RecordHeader
+    /// Unpadded record content payload (`header.content_length` bytes).
+    pub content: [u8]
+    /// Trailing padding slice (`header.padding_length` bytes).
+    pub padding: [u8]
+    /// Convenience mirror of `header.padding_length`.
+    pub padding_len: u8
+}
+
+/// Owned representation of a single FastCGI 1.0 record.
+@derive(Eq, Show)
+pub struct Record {
+    pub header: RecordHeader
+    pub content: Vec<u8>
+}
+
+/// Construct an owned `Record` with optional 8-byte alignment padding.
+pub fn Record.new(
+    record_type: RecordType,
+    request_id: u16,
+    move content: Vec<u8>,
+    align8: bool,
+) -> Record fails { FastCgiError } {
+    if content.len() > FCGI_MAX_CONTENT_LEN {
+        fail .ContentTooLarge { length: content.len() }
+    }
+    let pad: u8 = if align8 { padding_for_align8(content.len()) } else { 0u8 }
+    let header: RecordHeader = RecordHeader.new(record_type, request_id, content.len().to_u16(), pad)
+    Record { header, content }
+}
+
+/// Parse one FastCGI record from the prefix of `bytes`, returning `(RecordView, total_consumed)` (`0` alloc).
+@inline(always)
+pub fn RecordView.parse_prefix(bytes: [u8]) -> (RecordView, u64) fails { FastCgiError } {
+    let header: RecordHeader = RecordHeader.parse(bytes)?
+    let clen: u64 = header.content_length.to_u64()
+    let plen: u64 = header.padding_length.to_u64()
+    let total: u64 = FCGI_HEADER_LEN + clen + plen
+    if bytes.len() < total {
+        fail .Truncated { needed: total, available: bytes.len() }
+    }
+    let content_end: u64 = FCGI_HEADER_LEN + clen
+    let view: RecordView = RecordView {
+        header,
+        content: bytes[FCGI_HEADER_LEN..content_end],
+        padding: bytes[content_end..total],
+        padding_len: header.padding_length,
+    }
+    (view, total)
+}
+
+/// Parse a single complete FastCGI record from `bytes`, failing with `TrailingBytes` on leftover bytes (`0` alloc).
+pub fn RecordView.parse(bytes: [u8]) -> RecordView fails { FastCgiError } {
+    let (view, consumed): (RecordView, u64) = RecordView.parse_prefix(bytes)?
+    if consumed < bytes.len() {
+        fail .TrailingBytes { remaining: bytes.len() - consumed }
+    }
+    view
+}
+
+/// Parse and strictly validate a single complete FastCGI record, including management/application
+/// `request_id` checks and fixed body lengths for `BeginRequest`/`EndRequest`/`UnknownType`/`AbortRequest`.
+pub fn RecordView.parse_strict(bytes: [u8]) -> RecordView fails { FastCgiError } {
+    let view: RecordView = RecordView.parse(bytes)?
+    view.validate_strict()?
+    view
+}
+
+/// Validate `request_id` rules and fixed body lengths for discrete record types (`0` alloc).
+pub fn RecordView.validate_strict(rec: RecordView) fails { FastCgiError } {
+    rec.header.validate_request_id()?
+    match rec.header.record_type {
+        .BeginRequest => {
+            let _ = BeginRequestBody.parse(rec.content)?
+        },
+        .AbortRequest => {
+            if rec.content.len() != 0u64 {
+                fail .InvalidBodyLength {
+                    record_type: rec.header.record_type.to_u8(),
+                    expected: 0u64,
+                    actual: rec.content.len(),
+                }
+            }
+        },
+        .EndRequest => {
+            let _ = EndRequestBody.parse(rec.content)?
+        },
+        .UnknownType => {
+            let _ = UnknownTypeBody.parse(rec.content)?
+        },
+        _ => {},
+    }
+}
+
+/// Total wire byte size of this record (`8 + content.len() + padding_len`).
+@inline(always)
+pub fn RecordView.wire_len(rec: RecordView) -> u64 {
+    rec.header.wire_len()
+}
+
+/// Return `true` when this record is an empty terminator for a stream record type.
+@inline(always)
+pub fn RecordView.is_empty_terminator(rec: RecordView) -> bool {
+    rec.header.is_empty_terminator()
+}
+
+/// Decode `rec.content` as `BeginRequestBody` (fails if `record_type != BeginRequest` or invalid body).
+@inline(always)
+pub fn RecordView.as_begin_request(rec: RecordView) -> BeginRequestBody fails { FastCgiError } {
+    if rec.header.record_type != .BeginRequest {
+        fail .UnknownRecordType { raw: rec.header.record_type.to_u8() }
+    }
+    BeginRequestBody.parse(rec.content)?
+}
+
+/// Decode `rec.content` as `EndRequestBody` (fails if `record_type != EndRequest` or invalid body).
+@inline(always)
+pub fn RecordView.as_end_request(rec: RecordView) -> EndRequestBody fails { FastCgiError } {
+    if rec.header.record_type != .EndRequest {
+        fail .UnknownRecordType { raw: rec.header.record_type.to_u8() }
+    }
+    EndRequestBody.parse(rec.content)?
+}
+
+/// Decode `rec.content` as `UnknownTypeBody` (fails if `record_type != UnknownType` or invalid body).
+@inline(always)
+pub fn RecordView.as_unknown_type(rec: RecordView) -> UnknownTypeBody fails { FastCgiError } {
+    if rec.header.record_type != .UnknownType {
+        fail .UnknownRecordType { raw: rec.header.record_type.to_u8() }
+    }
+    UnknownTypeBody.parse(rec.content)?
+}
+
+/// Return a zero-allocation `ParamIter` over `rec.content` (typically for `Params`, `GetValues`, `GetValuesResult`).
+@inline(always)
+pub fn RecordView.params(rec: RecordView) -> ParamIter {
+    ParamIter.new(rec.content)
+}
+
+/// Copy this borrowed `RecordView` into an owned `Record`.
+pub fn RecordView.to_owned(rec: RecordView) -> Record {
+    let n: u64 = rec.content.len()
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(rec.content[i])
+        i += 1u64
+    }
+    Record { header: rec.header, content: out }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation Streaming `RecordIter`
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation streaming iterator over concatenated FastCGI 1.0 records in a byte slice.
+@derive(Copy, Eq)
+pub struct RecordIter {
+    priv data: [u8]
+    priv pos: u64
+    priv strict: bool
+}
+
+/// Create a zero-allocation `RecordIter` over `data`.
+@inline(always)
+pub fn RecordIter.new(data: [u8]) -> RecordIter {
+    RecordIter { data, pos: 0u64, strict: false }
+}
+
+/// Create a strict zero-allocation `RecordIter` that also validates `request_id` and fixed body rules.
+@inline(always)
+pub fn RecordIter.strict(data: [u8]) -> RecordIter {
+    RecordIter { data, pos: 0u64, strict: true }
+}
+
+/// Current byte cursor offset within the underlying stream.
+@inline(always)
+pub fn RecordIter.position(it: RecordIter) -> u64 {
+    it.pos
+}
+
+/// Remaining unconsumed byte count in the underlying stream.
+@inline(always)
+pub fn RecordIter.remaining(it: RecordIter) -> u64 {
+    it.data.len() - it.pos
+}
+
+/// Return `true` when all bytes have been consumed.
+@inline(always)
+pub fn RecordIter.is_exhausted(it: RecordIter) -> bool {
+    it.pos >= it.data.len()
+}
+
+/// Peek the next `RecordHeader` without advancing the iterator (`0` alloc).
+pub fn RecordIter.peek_header(it: RecordIter) -> Option<RecordHeader> fails { FastCgiError } {
+    if it.pos >= it.data.len() {
+        return .None
+    }
+    let slice: [u8] = it.data[it.pos..it.data.len()]
+    let h: RecordHeader = if it.strict {
+        RecordHeader.parse_strict(slice)?
+    } else {
+        RecordHeader.parse(slice)?
+    }
+    .Some(h)
+}
+
+/// Decode and yield the next `RecordView` from the stream (`0` alloc).
+/// Returns `.None` at exact EOF; fails with `FastCgiError` on any partial or invalid frame.
+@inline(always)
+pub fn RecordIter.next(mut it: RecordIter) -> Option<RecordView> fails { FastCgiError } {
+    let total_len: u64 = it.data.len()
+    if it.pos >= total_len {
+        return .None
+    }
+    let slice: [u8] = it.data[it.pos..total_len]
+    let (view, consumed): (RecordView, u64) = RecordView.parse_prefix(slice)?
+    if it.strict {
+        view.validate_strict()?
+    }
+    it.pos += consumed
+    .Some(view)
+}
