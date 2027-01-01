@@ -1,0 +1,26 @@
+# fastcgi-wire (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep FastCGI 1.0 binary record framing & Name-Value codec: all 11 record types, 1B/4B NV pairs, deterministic multiplexed FastCgiSession & zero-alloc iterators/writers
+
+- Version: v0.1.0
+- Package name: fastcgi_wire
+- Install: `blood pkg add github:Blood-Libs/fastcgi-wire@v0.1.0 --name fastcgi_wire`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Wire & Network Protocols
+- Repository: https://github.com/Blood-Libs/fastcgi-wire
+- Docs: https://blood-libs.github.io/fastcgi-wire/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.239 ms vs Rust 0.313 ms (1.31x Rust/Blood)
+- WASM32: Blood 0.240 ms vs Rust 0.397 ms
+- Native ELF: Blood 147.1 KiB vs Rust 300.4 KiB (-51%)
+- Peak RSS: Blood 1872 KiB vs Rust 2396 KiB (-22%)
+
+## Modules (5 source files, 3684 LOC, 9 pub fn)
+- `body.blood` (525 LOC, 5 pub fn, 6 pub types)
+- `error.blood` (45 LOC, 0 pub fn, 1 pub types)
+- `record.blood` (662 LOC, 1 pub fn, 21 pub types)
+- `session.blood` (556 LOC, 0 pub fn, 5 pub types)
+- `writer.blood` (626 LOC, 3 pub fn, 2 pub types)

@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>fastcgi-wire | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="fastcgi-wire (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep FastCGI 1.0 binary record framing &amp; Name-Value codec: all 11 record types,">
+  <link rel="canonical" href="https://blood-libs.github.io/fastcgi-wire/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="fastcgi-wire | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="fastcgi-wire (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep FastCGI 1.0 binary record framing &amp; Name-Value codec: all 11 record types,">
+  <meta property="og:url" content="https://blood-libs.github.io/fastcgi-wire/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="fastcgi-wire | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="fastcgi-wire (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep FastCGI 1.0 binary record framing &amp; Name-Value codec: all 11 record types,">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "fastcgi-wire", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep FastCGI 1.0 binary record framing & Name-Value codec: all 11 record types, 1B/4B NV pairs, deterministic multiplexed FastCgiSession & zero-alloc iterators/writers", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/fastcgi-wire", "url": "https://blood-libs.github.io/fastcgi-wire/", "license": "https://opensource.org/licenses/MIT", "keywords": ["blood", "blood-lang", "fastcgi", "fcgi", "http", "wasm32", "wire-protocol", "zero-alloc", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">fastcgi-wire</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/fastcgi-wire" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>fastcgi-wire</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep FastCGI 1.0 binary record framing &amp; Name-Value codec: all 11 record types, 1B/4B NV pairs, deterministic multiplexed FastCgiSession &amp; zero-alloc iterators/writers</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">45/45 native passed</strong> (0.97s)</span><span>Upstream <strong>cegla-fcgi 0.2.3</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/fastcgi-wire" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/fastcgi-wire/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/fastcgi-wire@v0.1.0 --name fastcgi_wire</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;fastcgi_wire&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 1.31x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:76.5%"></div></div><span class="bar-val">0.239 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">0.313 ms</span></div>
+              <p class="bench-note">152 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 1.65x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:60.6%"></div></div><span class="bar-val">0.240 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">0.397 ms</span></div>
+              <p class="bench-note">148 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-51% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:49.0%"></div></div><span class="bar-val">147.1 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">300.4 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>2.4 KiB</strong> vs Rust 8.4 KiB (-71%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-22% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:78.1%"></div></div><span class="bar-val">1872 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2396 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">326224 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">9545863416468592617</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 4.88x / Rust 5.10x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">6380a3e446d13fcf66f3b3ad91dc21cfae0ec9c374788c6e4c25a124eda236fa</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p><strong>Blood is 1.31× faster natively</strong> (<code>0.239 ms</code> vs <code>0.313 ms</code>) and <strong>Blood is 1.65× faster in WASM32</strong> (-71% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -51% native ELF, and -22% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Clean-room, strict <strong>FastCGI 1.0 Specification</strong> binary wire codec in pure <strong>Blood <code>v0.0.26</code></strong>, interoperable byte-for-byte with <code>ferronweb/cegla</code> (<code>cegla-fcgi 0.2.3</code>), nginx, Apache <code>mod_proxy_fcgi</code>, and PHP-FPM peers.</p>
+<p>Core capabilities:</p>
+<ul><li><strong>Strict FastCGI 1.0 §3.3 Framing &amp; Enumerations (<code>record.blood</code>, <code>error.blood</code>):</strong></li><li>8-byte Big-Endian <code>RecordHeader</code> parser/encoder covering <code>FCGI_VERSION_1 = 1</code>, all 11 record types (<code>BeginRequest = 1</code> .. <code>UnknownType = 11</code>), <code>Role</code> (<code>Responder = 1</code>, <code>Authorizer = 2</code>, <code>Filter = 3</code>), <code>ProtocolStatus</code> (<code>RequestComplete = 0</code>, <code>CantMpxConn = 1</code>, <code>Overloaded = 2</code>, <code>UnknownRole = 3</code>), <code>FCGI_KEEP_CONN</code>, <code>0..255</code> byte padding, and <code>padding_for_align8</code>.</li><li>Strict validation mode (<code>RecordHeader.parse_strict</code>, <code>RecordView.parse_strict</code>, <code>RecordIter.strict</code>) enforcing management (<code>request_id == 0</code>) vs application (<code>request_id != 0</code>) invariants and fixed 8-byte discrete body lengths.</li><li><strong>Structured Bodies &amp; Variable-Length Name-Value Codec (<code>body.blood</code>):</strong></li><li>Fixed 8-byte <code>BeginRequestBody</code> (<code>role</code>, <code>flags</code>, <code>keep_conn()</code>), <code>EndRequestBody</code> (<code>app_status</code>, <code>protocol_status</code>), and <code>UnknownTypeBody</code> (<code>unknown_type</code>).</li><li>Complete FastCGI 1.0 §3.4 Name-Value length codec: 1-byte (<code>&lt; 128</code>, MSB <code>0</code>) and 4-byte Big-Endian (<code>&gt;= 128</code>, MSB <code>1</code>, 31-bit value masked <code>0x7FFF_FFFF</code>), accepting both canonical and spec-permitted non-canonical 4-byte small lengths on decode while strictly rejecting truncation and lengths <code>&gt; 0x7FFF_FFFF</code> before any allocation.</li><li>Zero-allocation <code>@derive(Copy)</code> <code>RecordView</code>, <code>RecordIter</code>, <code>ParamView</code>, and <code>ParamIter</code> (proven under <code>@budget(max_heap_allocs: 0)</code>).</li><li><strong>Multiplexing, Cross-Boundary Reassembly &amp; Management (<code>session.blood</code>):</strong></li><li><code>RequestAccumulator</code> reassembles fragmented <code>PARAMS</code> (including individual Name-Value pairs split mid-length or mid-value across consecutive <code>FCGI_PARAMS</code> records), <code>STDIN</code>, <code>DATA</code>, <code>STDOUT</code>, and <code>STDERR</code> streams with empty-terminator tracking and <code>AbortRequest</code>/<code>EndRequest</code> state transitions.</li><li><code>FastCgiSession</code> multiplexes interleaved <code>request_id</code>s in a deterministic O(log N) sorted table (immune to HashDoS, <code>caps: []</code>), enforces optional <code>max_active_requests</code> and <code>max_stream_bytes</code> DoS bounds, and handles <code>FCGI_GET_VALUES</code> / <code>FCGI_GET_VALUES_RESULT</code> / <code>FCGI_UNKNOWN_TYPE</code>.</li><li><code>ManagementCapabilities</code> answers <code>FCGI_GET_VALUES</code> (<code>FCGI_MAX_CONNS</code>, <code>FCGI_MAX_REQS</code>, <code>FCGI_MPXS_CONNS</code>) per §4.1, and <code>RequestIdAllocator</code> allocates <code>1..=65535</code> while permanently reserving <code>0 = FCGI_NULL_REQUEST_ID</code>.</li><li><strong>Zero-Alloc &amp; Growable Writers (<code>writer.blood</code>):</strong></li><li><code>SliceFastCgiWriter</code> writes directly into caller-provided <code>mut [u8]</code> with <strong>0 heap allocations</strong> (proven under <code>@budget(max_heap_allocs: 0)</code>), supporting <code>begin_record</code> / <code>write_param</code> / <code>write_param_str</code> / <code>end_record</code> length backpatching, optional 8-byte zero alignment padding, and automatic <code>&gt; 65,535</code>-byte record fragmentation via <code>write_stream</code>.</li><li><code>FastCgiWriter</code> (<code>std.bytes.Bytes</code>) mirrors the full API for growable encoding with bit-for-bit identical output.</li></ul>
+<p>Design highlights:</p>
+<ul><li><strong>Pure &amp; freestanding:</strong> <code>caps: []</code>, <code>0 unsafe</code>, <code>0 extern service</code>, zero external dependencies (<code>std</code> only), zero I/O — compiles identically to native LLVM, BIR VM, and freestanding <code>wasm32-unknown-unknown</code> with <strong>0 host imports</strong>.</li><li><strong>Verified:</strong> Passes <code>blood check</code>, <code>blood test --engine vm</code> (45 test suites including <code>@budget(max_heap_allocs: 0)</code> proofs, <code>std.Tape</code> property tests, and zero-trap fuzzing), and <code>blood lint</code> with <code>0 lint findings</code> and no suppressions.</li></ul>
+<h2 id="doc-installation">Installation<a class="heading-anchor" href="#doc-installation" aria-label="Link to section">#</a></h2>
+<p>Add <code>fastcgi_wire</code> to your <code>package.blood</code>:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_fcgi_gateway&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [
+        <span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;fastcgi_wire&quot;</span>, git: <span class="tok-str">&quot;https://github.com/Blood-Libs/fastcgi-wire&quot;</span>, tag: <span class="tok-str">&quot;v0.1.0&quot;</span>, caps: [] }
+    ]
+    caps: []
+}</code></pre></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<h3 id="doc-zero-alloc-stream-parameter-inspection-0-heap-allocations">Zero-Alloc Stream &amp; Parameter Inspection (<code>0</code> Heap Allocations)<a class="heading-anchor" href="#doc-zero-alloc-stream-parameter-inspection-0-heap-allocations" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">let</span> it: fastcgi_wire.RecordIter = fastcgi_wire.RecordIter.strict(wire_bytes)
+<span class="tok-kw">loop</span> {
+    <span class="tok-kw">let</span> .Some(rec) = it.next()? <span class="tok-kw">else</span> { <span class="tok-kw">break</span> }
+    <span class="tok-kw">match</span> rec.header.record_type {
+        .BeginRequest =&gt; {
+            <span class="tok-kw">let</span> beg: fastcgi_wire.BeginRequestBody = rec.as_begin_request()?
+            <span class="tok-kw">let</span> _ = beg.keep_conn()
+        },
+        .Params =&gt; {
+            <span class="tok-kw">let</span> pit: fastcgi_wire.ParamIter = rec.params()
+            <span class="tok-kw">if</span> pit.find_value_str(<span class="tok-str">&quot;REQUEST_METHOD&quot;</span>)? is .Some(method) {
+                <span class="tok-kw">let</span> _ = method
+            }
+        },
+        .EndRequest =&gt; {
+            <span class="tok-kw">let</span> endb: fastcgi_wire.EndRequestBody = rec.as_end_request()?
+            <span class="tok-kw">let</span> _ = endb.app_status
+        },
+        _ =&gt; {},
+    }
+}</code></pre></div>
+<h3 id="doc-canonical-zero-alloc-encoding-slicefastcgiwriter">Canonical Zero-Alloc Encoding (<code>SliceFastCgiWriter</code>)<a class="heading-anchor" href="#doc-canonical-zero-alloc-encoding-slicefastcgiwriter" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-kw">let</span> buf: [<span class="tok-type">u8</span>; <span class="tok-num">512</span>] = [<span class="tok-num">0u8</span>; <span class="tok-num">512</span>]
+<span class="tok-kw">let</span> w: fastcgi_wire.SliceFastCgiWriter = fastcgi_wire.SliceFastCgiWriter.new()
+w.write_begin_request(<span class="tok-kw">mut</span> buf, <span class="tok-num">1u16</span>, fastcgi_wire.BeginRequestBody.responder(<span class="tok-kw">true</span>))?
+
+<span class="tok-kw">let</span> pmark: <span class="tok-type">u64</span> = w.begin_record(<span class="tok-kw">mut</span> buf, .Params, <span class="tok-num">1u16</span>)?
+w.write_param_str(<span class="tok-kw">mut</span> buf, <span class="tok-str">&quot;REQUEST_METHOD&quot;</span>, <span class="tok-str">&quot;POST&quot;</span>)?
+w.write_param_str(<span class="tok-kw">mut</span> buf, <span class="tok-str">&quot;SCRIPT_FILENAME&quot;</span>, <span class="tok-str">&quot;/var/www/app/index.php&quot;</span>)?
+w.end_record(<span class="tok-kw">mut</span> buf, pmark)?
+w.write_empty_stream(<span class="tok-kw">mut</span> buf, .Params, <span class="tok-num">1u16</span>)?
+w.write_end_request(<span class="tok-kw">mut</span> buf, <span class="tok-num">1u16</span>, fastcgi_wire.EndRequestBody.complete(<span class="tok-num">0u32</span>))?
+
+<span class="tok-kw">let</span> wire: [<span class="tok-type">u8</span>] = buf[<span class="tok-num">0u64</span>..w.written_len()]</code></pre></div>
+<h3 id="doc-multiplexed-stream-reassembly-fastcgisession">Multiplexed Stream Reassembly (<code>FastCgiSession</code>)<a class="heading-anchor" href="#doc-multiplexed-stream-reassembly-fastcgisession" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-4" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-4"><span class="tok-kw">let</span> sess: fastcgi_wire.FastCgiSession = fastcgi_wire.FastCgiSession.new()
+<span class="tok-kw">let</span> _ = sess.feed_stream(wire_bytes)?
+<span class="tok-kw">if</span> sess.take_request(<span class="tok-num">1u16</span>) is .Some(req) {
+    <span class="tok-kw">let</span> params: <span class="tok-type">Vec</span>&lt;fastcgi_wire.Param&gt; = req.decoded_params()?
+    <span class="tok-kw">let</span> _ = params.len()
+}</code></pre></div>
+<h2 id="doc-parity-coverage-vs-upstream-cegla-fcgi-023-fastcgi-10-spec">Parity &amp; Coverage vs Upstream (<code>cegla-fcgi 0.2.3</code> / FastCGI 1.0 Spec)<a class="heading-anchor" href="#doc-parity-coverage-vs-upstream-cegla-fcgi-023-fastcgi-10-spec" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Feature / Area</th><th><code>fastcgi_wire</code> <code>v0.1.0</code></th><th>Upstream <code>cegla-fcgi 0.2.3</code></th><th>Notes</th></tr></thead><tbody><tr><td>8-byte BE <code>RecordHeader</code> &amp; All 11 Record Types</td><td>Complete (strict + lenient modes)</td><td>Complete (<code>Record</code> + <code>constants</code>)</td><td><code>fastcgi_wire</code> validates <code>version == 1</code>, <code>1..=11</code>, and <code>request_id</code> rules</td></tr><tr><td>Roles (<code>Responder</code>/<code>Authorizer</code>/<code>Filter</code>) &amp; <code>FCGI_KEEP_CONN</code></td><td>Typed <code>BeginRequestBody</code></td><td><code>Role</code> enum + manual slice indexing</td><td>Full 8-byte encode/decode</td></tr><tr><td><code>EndRequestBody</code> &amp; <code>UnknownTypeBody</code></td><td>Typed 8-byte codecs</td><td><code>ProtocolStatus</code> enum + raw bytes</td><td><code>RequestComplete</code>/<code>CantMpxConn</code>/<code>Overloaded</code>/<code>UnknownRole</code></td></tr><tr><td>Name-Value Codec (<code>1B &lt; 128</code> / <code>4B &gt;= 128</code> masked <code>0x7FFFFFFF</code>)</td><td>Zero-alloc <code>ParamIter</code> + owned <code>Param</code></td><td>Owned <code>NameValuePair</code> (<code>Vec&lt;u8&gt;</code>)</td><td>Bounds-checked before allocation against 2 GiB declared lengths</td></tr><tr><td>Padding (<code>0..255B</code> &amp; 8-byte alignment)</td><td>Automatic optional 8B zero-pad + custom <code>0..255B</code></td><td>Automatic 8B zero-pad in <code>Record::new</code></td><td>Bit-for-bit identical wire headers and padding</td></tr><tr><td>Stream Fragmentation <code>&gt; 65,535B</code></td><td>Automatic in <code>SliceFastCgiWriter</code> &amp; <code>FastCgiWriter</code></td><td>Handled in async <code>client</code>/<code>server</code> layer</td><td>Both zero-alloc slice and growable <code>Bytes</code> writers</td></tr><tr><td>Multiplexing &amp; Cross-Boundary <code>PARAMS</code> Reassembly</td><td><code>RequestAccumulator</code> + <code>FastCgiSession</code> + <code>RequestIdAllocator</code></td><td>Async <code>server</code>/<code>client</code> + <code>IdAllocator</code></td><td>Deterministic O(log N) table, optional DoS byte/request limits</td></tr><tr><td><code>FCGI_GET_VALUES</code> / <code>FCGI_GET_VALUES_RESULT</code></td><td><code>ManagementCapabilities</code> helper</td><td>Inline in <code>server.rs</code></td><td>Omits unknown variables per §4.1</td></tr><tr><td>Zero-Alloc Hot Path (<code>0</code> heap allocs)</td><td>Proven under <code>@budget(max_heap_allocs: 0)</code></td><td>Allocates <code>Vec&lt;u8&gt;</code> per record/pair</td><td><code>RecordIter</code>, <code>ParamIter</code>, <code>SliceFastCgiWriter</code></td></tr><tr><td>Freestanding <code>wasm32-unknown-unknown</code> (<code>0</code> host imports)</td><td>Supported (<code>caps: []</code>, <code>0</code> deps)</td><td>Supported (<code>default-features = false</code>)</td><td>Pure in-memory wire codec</td></tr><tr><td>Async TCP / Unix Socket &amp; CGI-to-HTTP Bridge</td><td>Out of scope (v0.1.0 pure wire codec)</td><td>Optional <code>client</code>/<code>server</code> features via <code>tokio</code>/<code>cegla</code></td><td>I/O transport intentionally decoupled from wire core</td></tr></tbody></table></div>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li><code>fastcgi_wire</code> <code>v0.1.0</code> focuses strictly on the pure binary FastCGI 1.0 wire and multiplexing state layer (<code>caps: []</code>, zero I/O); TCP / Unix domain socket listeners and HTTP/1.1 CGI header translation (<code>Status:</code>, <code>Location:</code>, <code>Set-Cookie:</code>) are intentionally decoupled from the wire core.</li><li><code>RecordIter</code> and <code>ParamIter</code> operate on contiguous <code>[u8]</code> slices; callers reading from partial network sockets should buffer until <code>RecordHeader.parse</code> + <code>header.wire_len()</code> bytes arrive before advancing, or feed complete records incrementally into <code>FastCgiSession.feed_record</code>.</li></ul>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>cegla-fcgi</code> 0.2.3 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>9545863416468592617</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 246 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 242-fastcgi-wire Benchmark Workload (FastCGI 1.0 Specification Wire Codec)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.239 ms/call</td><td class="num">0.313 ms/call</td><td><strong>Blood 1.31× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">1872 KiB</td><td class="num">2396 KiB</td><td>-22%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">147.1 KiB</td><td class="num">300.4 KiB</td><td>-51%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">1.5s</td><td class="num">7.0s</td><td>4.7× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">0.240 ms/call</td><td class="num">0.397 ms/call</td><td><strong>Blood 1.65× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">8.1 KiB / <strong>2.7 KiB</strong></td><td class="num">20.0 KiB / 8.1 KiB</td><td>-67% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">4.4 KiB / <strong>2.4 KiB</strong></td><td class="num">18.3 KiB / 8.4 KiB</td><td>-71% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=45 executed=45 passed=45 failed=0 skipped=0 refused=0</code> (0.97s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> <strong>Blood is 1.31× faster natively</strong> (<code>0.239 ms</code> vs <code>0.313 ms</code>) and <strong>Blood is 1.65× faster in WASM32</strong> (-71% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -51% native ELF, and -22% Peak RSS.</p></blockquote>
+<h2 id="doc-credits-license">Credits &amp; License<a class="heading-anchor" href="#doc-credits-license" aria-label="Link to section">#</a></h2>
+<p>Licensed under the <strong>MIT License</strong> (see <a href="https://github.com/Blood-Libs/fastcgi-wire/blob/main/LICENSE" rel="noopener"><code>LICENSE</code></a>). Upstream attribution and FastCGI 1.0 Specification references are documented in <a href="https://github.com/Blood-Libs/fastcgi-wire/blob/main/NOTICE.md" rel="noopener"><code>NOTICE.md</code></a>.</p></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">8 Blood files, 3,684 LOC, 9 public functions, and 35 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 7 of 7 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="body.blood pub fn encoded_nv_length_size(len: u64) -&gt; u64 fails pub fn encoded_param_len(name_len: u64, value_len: u64) -&gt; u64 fails pub fn decode_nv_length(bytes: [u8], pos: u64) -&gt; (u32, u64) fails pub fn encode_nv_length_into(len: u64, mut out: [u8], pos: u64) -&gt; u64 fails pub fn decode_params(bytes: [u8]) -&gt; vec&lt;param&gt; fails pub struct beginrequestbody pub struct endrequestbody pub struct unknowntypebody pub struct paramview pub struct param pub struct paramiter"><summary><span class="mod-file">body.blood</span><span class="mod-meta mod-hide-sm">525 LOC</span><span class="mod-meta mod-hide-sm">6 types</span><span class="mod-meta">5 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> BeginRequestBody</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> EndRequestBody</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> UnknownTypeBody</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ParamView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Param</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ParamIter</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> encoded_nv_length_size(len: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> encoded_param_len(name_len: <span class="tok-type">u64</span>, value_len: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_nv_length(bytes: [<span class="tok-type">u8</span>], pos: <span class="tok-type">u64</span>) -&gt; (<span class="tok-type">u32</span>, <span class="tok-type">u64</span>) <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> encode_nv_length_into(len: <span class="tok-type">u64</span>, <span class="tok-kw">mut</span> out: [<span class="tok-type">u8</span>], pos: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_params(bytes: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;Param&gt; <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fastcgi-wire/blob/main/body.blood" rel="noopener">View body.blood on GitHub</a></p></div></details><details class="module-row" data-search="error.blood  pub enum fastcgierror"><summary><span class="mod-file">error.blood</span><span class="mod-meta mod-hide-sm">45 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> FastCgiError</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fastcgi-wire/blob/main/error.blood" rel="noopener">View error.blood on GitHub</a></p></div></details><details class="module-row" data-search="record.blood pub fn padding_for_align8(content_len: u64) -&gt; u8 pub const fcgi_version_1 pub const fcgi_header_len pub const fcgi_max_content_len pub const fcgi_max_padding_len pub const fcgi_null_request_id pub const fcgi_keep_conn pub const fcgi_max_nv_len pub const fcgi_begin_request_body_len pub const fcgi_end_request_body_len pub const fcgi_unknown_type_body_len pub const fcgi_listensock_fileno pub const var_max_conns pub const var_max_reqs pub const var_mpxs_conns pub enum recordtype pub enum role pub enum protocolstatus pub struct recordheader pub struct recordview pub struct record pub struct recorditer"><summary><span class="mod-file">record.blood</span><span class="mod-meta mod-hide-sm">662 LOC</span><span class="mod-meta mod-hide-sm">21 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_VERSION_1</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_HEADER_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_MAX_CONTENT_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_MAX_PADDING_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_NULL_REQUEST_ID</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_KEEP_CONN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_MAX_NV_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_BEGIN_REQUEST_BODY_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_END_REQUEST_BODY_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_UNKNOWN_TYPE_BODY_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FCGI_LISTENSOCK_FILENO</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VAR_MAX_CONNS</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VAR_MAX_REQS</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VAR_MPXS_CONNS</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> RecordType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Role</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ProtocolStatus</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RecordHeader</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RecordView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Record</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RecordIter</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> padding_for_align8(content_len: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u8</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fastcgi-wire/blob/main/record.blood" rel="noopener">View record.blood on GitHub</a></p></div></details><details class="module-row" data-search="session.blood  pub struct managementcapabilities pub struct requestaccumulator pub enum feedevent pub struct fastcgisession pub struct requestidallocator"><summary><span class="mod-file">session.blood</span><span class="mod-meta mod-hide-sm">556 LOC</span><span class="mod-meta mod-hide-sm">5 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ManagementCapabilities</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RequestAccumulator</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> FeedEvent</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FastCgiSession</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RequestIdAllocator</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fastcgi-wire/blob/main/session.blood" rel="noopener">View session.blood on GitHub</a></p></div></details><details class="module-row" data-search="writer.blood pub fn push_nv_length(mut out: std.bytes.bytes, len: u64) pub fn encode_param_into(mut out: std.bytes.bytes, name: [u8], value: [u8]) pub fn encode_param_str_into(mut out: std.bytes.bytes, name: str, value: str) pub struct slicefastcgiwriter pub struct fastcgiwriter"><summary><span class="mod-file">writer.blood</span><span class="mod-meta mod-hide-sm">626 LOC</span><span class="mod-meta mod-hide-sm">2 types</span><span class="mod-meta">3 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> SliceFastCgiWriter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FastCgiWriter</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> push_nv_length(<span class="tok-kw">mut</span> out: std.bytes.<span class="tok-type">Bytes</span>, len: <span class="tok-type">u64</span>)</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> encode_param_into(<span class="tok-kw">mut</span> out: std.bytes.<span class="tok-type">Bytes</span>, name: [<span class="tok-type">u8</span>], value: [<span class="tok-type">u8</span>])</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> encode_param_str_into(<span class="tok-kw">mut</span> out: std.bytes.<span class="tok-type">Bytes</span>, name: <span class="tok-type">str</span>, value: <span class="tok-type">str</span>)</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/fastcgi-wire/blob/main/writer.blood" rel="noopener">View writer.blood on GitHub</a></p></div></details><details class="module-row" data-search="budget_property_tests.blood test suite"><summary><span class="mod-file">budget_property_tests.blood</span><span class="mod-meta mod-hide-sm">365 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/fastcgi-wire/blob/main/budget_property_tests.blood" rel="noopener">View budget_property_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="wire_tests.blood test suite"><summary><span class="mod-file">wire_tests.blood</span><span class="mod-meta mod-hide-sm">905 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/fastcgi-wire/blob/main/wire_tests.blood" rel="noopener">View wire_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><p>All notable changes to <code>fastcgi_wire</code> (<code>Blood-Libs/fastcgi-wire</code>) are documented in this file.</p>
+<h2 id="chg-010---2026-12-31">[0.1.0] - 2026-12-31<a class="heading-anchor" href="#chg-010---2026-12-31" aria-label="Link to section">#</a></h2>
+<h3 id="chg-added">Added<a class="heading-anchor" href="#chg-added" aria-label="Link to section">#</a></h3>
+<ul><li>Strict FastCGI 1.0 §3.3 8-byte Big-Endian <code>RecordHeader</code> parser and encoder covering <code>FCGI_VERSION_1 = 1</code>, all 11 record types (<code>FCGI_BEGIN_REQUEST</code>..<code>FCGI_UNKNOWN_TYPE</code>), <code>Role</code> (<code>Responder</code>, <code>Authorizer</code>, <code>Filter</code>), <code>ProtocolStatus</code> (<code>RequestComplete</code>, <code>CantMpxConn</code>, <code>Overloaded</code>, <code>UnknownRole</code>), <code>FCGI_KEEP_CONN</code>, <code>0..255</code> byte padding, and <code>padding_for_align8</code>.</li><li>Fixed 8-byte structured discrete bodies (<code>BeginRequestBody</code>, <code>EndRequestBody</code>, <code>UnknownTypeBody</code>) and complete FastCGI 1.0 §3.4 variable-length Name-Value pair codec (<code>1B &lt; 128</code>, <code>4B &gt;= 128</code> masked <code>0x7FFF_FFFF</code>, strict truncation and 31-bit overflow guards).</li><li>Zero-allocation <code>@derive(Copy)</code> views and streaming iterators (<code>RecordView</code>, <code>RecordIter</code>, <code>ParamView</code>, <code>ParamIter</code>), proven under <code>@budget(max_heap_allocs: 0)</code>.</li><li>Multiplexed connection reassembler (<code>RequestAccumulator</code>, <code>FastCgiSession</code>, <code>FeedEvent</code>) handling arbitrarily fragmented <code>PARAMS</code> (including single Name-Value pairs split across consecutive record boundaries), <code>STDIN</code>, <code>DATA</code>, <code>STDOUT</code>, <code>STDERR</code>, <code>AbortRequest</code>, <code>EndRequest</code>, DoS bounds (<code>max_active_requests</code>, <code>max_stream_bytes</code>), <code>ManagementCapabilities</code> (<code>FCGI_GET_VALUES</code> / <code>FCGI_GET_VALUES_RESULT</code>), and 1..=65535 <code>RequestIdAllocator</code>.</li><li>Canonical zero-allocation <code>SliceFastCgiWriter</code> (proven under <code>@budget(max_heap_allocs: 0)</code>) and growable <code>FastCgiWriter</code> (<code>std.bytes.Bytes</code>) with automatic <code>&gt; 65,535</code>-byte stream chunking, optional 8-byte alignment zero padding, and <code>begin_record</code> / <code>write_param</code> / <code>end_record</code> backpatching.</li><li>45 test suites (including upstream <code>cegla-fcgi 0.2.3</code> byte-vector parity, boundary <code>127</code>/<code>128</code> and <code>0x7FFF_FFFF</code> Name-Value tests, <code>&gt; 65,535</code>-byte multi-chunk framing, cross-boundary <code>PARAMS</code> reassembly, <code>@budget(max_heap_allocs: 0)</code> proofs, <code>std.Tape</code> property tests, and zero-trap fuzzing) passing <code>blood check</code>, <code>blood test --engine vm</code>, and <code>blood lint</code> with <code>0 lint findings</code>.</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Wire &amp; Network Protocols. Topics: blood, blood-lang, fastcgi, fcgi, http, wasm32, wire-protocol, zero-alloc, zero-unsafe.</p>
+        <div class="related-grid"><a class="pkg-card" href="../dns-wire/"><div class="pkg-card-top"><span class="pkg-name">dns-wire</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">RFC 1035 / EDNS0 / DNSSEC / SVCB / DoH binary DNS wire parser, name-compressing encoder, and Zonefile parser</p></a><a class="pkg-card" href="../fix-protocol/"><div class="pkg-card-top"><span class="pkg-name">fix-protocol</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">FIX 4.2/4.4/5.0/FIXT.1.1 financial messaging SOH wire parser, zero-alloc BodyLength/CheckSum validator, repeating groups, and builder</p></a><a class="pkg-card" href="../mqtt-stomp/"><div class="pkg-card-top"><span class="pkg-name">mqtt-stomp</span><span class="pkg-ver">v0.2.1</span></div><p class="pkg-desc">Sans-I/O OASIS MQTT v3.1.1 &amp; v5.0 binary packet codec, topic wildcard matcher (+/#), and STOMP 1.2 frame codec</p></a><a class="pkg-card" href="../amqp-wire/"><div class="pkg-card-top"><span class="pkg-name">amqp-wire</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Sans-I/O AMQP 0-9-1 (RabbitMQ) wire codec: streaming framing, all 8 classes / 66 methods, 18 FieldTable value tags, BasicProperties &amp; AMQP URI parser</p></a><a class="pkg-card" href="../mysql-wire/"><div class="pkg-card-top"><span class="pkg-name">mysql-wire</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Sans-I/O MySQL/MariaDB client-server binary &amp; text wire codec: HandshakeV10, OK/ERR/EOF, ColumnDefinition41, zero-alloc Binary &amp; Text ResultSets</p></a><a class="pkg-card" href="../bgp-mrt-wire/"><div class="pkg-card-top"><span class="pkg-name">bgp-mrt-wire</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">RFC 4271 BGP-4 &amp; RFC 6396/8050 MRT binary routing codec: OPEN/UPDATE/NOTIFICATION/KEEPALIVE, MP-BGP, Communities, TABLE_DUMP_V2 &amp; BGP4MP</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../sgf-go/"><span class="pager-dir">Previous package</span><span class="pager-name">sgf-go</span></a><a class="next" href="../nginx-config/"><span class="pager-dir">Next package</span><span class="pager-name">nginx-config</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>
